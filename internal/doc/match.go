@@ -93,6 +93,76 @@ func (m *Matcher) IndexablePredicates() []Predicate {
 	return out
 }
 
+// CoveredBy reports whether every node of the filter is a predicate on one
+// of fields that index bounds express exactly: $eq, $in without null or
+// regex values, $gt, $gte, $lt, $lte, joined by implicit or explicit $and.
+// Operands must be values keyenc encodes other than arrays, null,
+// undefined, MinKey and MaxKey. A filter that passes gives the same answer
+// on a document holding only the keyenc-decoded values of those fields as
+// on the stored document, for a non-multikey index: decoding folds numeric
+// types and turns a missing field into null, and none of these operators
+// tells those apart with such operands. An empty filter is covered by any
+// fields.
+func (m *Matcher) CoveredBy(fields []string) bool {
+	if m.root == nil {
+		return true
+	}
+	return coveredNode(m.root, fields)
+}
+
+func coveredNode(n node, fields []string) bool {
+	switch n := n.(type) {
+	case andNode:
+		for _, k := range n {
+			if !coveredNode(k, fields) {
+				return false
+			}
+		}
+		return true
+	case *fieldNode:
+		name := strings.Join(n.path, ".")
+		found := false
+		for _, f := range fields {
+			if f == name {
+				found = true
+				break
+			}
+		}
+		return found && coveredTest(n.t)
+	}
+	return false
+}
+
+func coveredTest(t test) bool {
+	switch t := t.(type) {
+	case eqTest:
+		return exactOperand(t.v)
+	case cmpTest:
+		return exactOperand(t.v)
+	case *inTest:
+		if len(t.regexes) > 0 {
+			return false
+		}
+		for _, v := range t.vals {
+			if !exactOperand(v) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+// exactOperand reports an operand whose index bounds hold exactly the
+// values the operator matches.
+func exactOperand(v bson.RawValue) bool {
+	switch v.Type {
+	case bson.TypeNull, bson.TypeUndefined, bson.TypeMinKey, bson.TypeMaxKey:
+		return false
+	}
+	return keyable(v)
+}
+
 // Compile parses a filter document. geo may be nil when the filter uses no
 // geo operator.
 func Compile(filter bson.Raw, geo GeoHooks) (*Matcher, error) {

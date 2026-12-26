@@ -294,16 +294,24 @@ fn lost_tree_page_under_a_surviving_meta_falls_back() {
 #[test]
 fn data_file_truncated_mid_page_falls_back() {
     let dir = TempDir::new("bt-truncated");
-    // Pages freed by B wait for a sync, so B and C append their pages at the
-    // end of the file; cutting 1000 bytes damages C's tree.
-    three_commits(&dir).crash_pages(|_| false).unwrap();
+    // Pages freed by B wait for a sync, so B and C put their pages at the
+    // high-water mark; cutting the file 1000 bytes below it damages C's
+    // tree. The file itself is longer, by the space the pager reserves.
+    let e = three_commits(&dir);
+    let end = prop(&e, 1, "nil.btree.num-pages") * prop(&e, 1, "nil.btree.page-size");
     let path = nilengine_btree::data_path(dir.path());
-    let len = std::fs::metadata(&path).unwrap().len();
+    let file = prop(&e, 1, "nil.btree.file-size");
+    assert!(
+        file > end,
+        "file of {file} bytes reserves nothing past the high-water mark at {end}"
+    );
+    e.crash_pages(|_| false).unwrap();
+    drop(e);
     std::fs::OpenOptions::new()
         .write(true)
         .open(&path)
         .unwrap()
-        .set_len(len - 1000)
+        .set_len(end - 1000)
         .unwrap();
     assert_eq!(reopen_value(&dir), (b"A".to_vec(), false));
 }

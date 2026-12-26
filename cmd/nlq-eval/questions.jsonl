@@ -1,0 +1,60 @@
+{"id": "q01", "question": "How many customers are there?", "gold": "SELECT COUNT(*) FROM customers", "tags": ["count"]}
+{"id": "q02", "question": "How many customers are on the pro tier?", "gold": "SELECT COUNT(*) FROM customers WHERE tier = 'pro'", "tags": ["count", "filter"]}
+{"id": "q03", "question": "How many customers live in Berlin?", "gold": "SELECT COUNT(*) FROM customers WHERE address_city = 'Berlin'", "tags": ["count", "filter"]}
+{"id": "q04", "question": "Which countries do customers live in?", "gold": "SELECT DISTINCT address_country FROM customers", "tags": ["distinct"]}
+{"id": "q05", "question": "How many customers are there in each country?", "gold": "SELECT address_country, COUNT(*) FROM customers GROUP BY address_country", "tags": ["group-by"]}
+{"id": "q06", "question": "Which city has the most customers?", "gold": "SELECT address_city FROM customers GROUP BY address_city ORDER BY COUNT(*) DESC LIMIT 1", "tags": ["group-by", "top-k"]}
+{"id": "q07", "question": "How many enterprise customers live in Canada?", "gold": "SELECT COUNT(*) FROM customers WHERE tier = 'enterprise' AND address_country = 'Canada'", "tags": ["count", "filter"]}
+{"id": "q08", "question": "How many customers signed up in 2025?", "gold": "SELECT COUNT(*) FROM customers WHERE strftime('%Y', signup) = '2025'", "tags": ["count", "date"]}
+{"id": "q09", "question": "How many customers signed up in each year? Return the year and the count.", "gold": "SELECT strftime('%Y', signup), COUNT(*) FROM customers GROUP BY strftime('%Y', signup)", "tags": ["date", "group-by"]}
+{"id": "q10", "question": "What are the names of the 5 customers who signed up most recently?", "gold": "SELECT name FROM customers ORDER BY signup DESC LIMIT 5", "tags": ["top-k", "date"]}
+{"id": "q11", "question": "How many customers are on each tier?", "gold": "SELECT tier, COUNT(*) FROM customers GROUP BY tier", "tags": ["group-by"]}
+{"id": "q12", "question": "What fraction of customers are on the free tier, as a number between 0 and 1?", "gold": "SELECT CAST(SUM(tier = 'free') AS REAL) / COUNT(*) FROM customers", "tags": ["aggregate"]}
+{"id": "q13", "question": "When did the earliest customer sign up?", "gold": "SELECT MIN(signup) FROM customers", "tags": ["aggregate", "date"]}
+{"id": "q14", "question": "How many customers in the UK are on the pro or enterprise tier?", "gold": "SELECT COUNT(*) FROM customers WHERE address_country = 'UK' AND tier IN ('pro', 'enterprise')", "tags": ["count", "filter"]}
+{"id": "q15", "question": "List the names of the enterprise customers who live in Paris.", "gold": "SELECT name FROM customers WHERE tier = 'enterprise' AND address_city = 'Paris'", "tags": ["filter"]}
+{"id": "q16", "question": "How many orders are there?", "gold": "SELECT COUNT(*) FROM orders", "tags": ["count"]}
+{"id": "q17", "question": "How many orders were refunded?", "gold": "SELECT COUNT(*) FROM orders WHERE status = 'refunded'", "tags": ["count", "filter"]}
+{"id": "q18", "question": "What is the total revenue from shipped orders?", "gold": "SELECT SUM(total) FROM orders WHERE status = 'shipped'", "tags": ["aggregate", "filter"]}
+{"id": "q19", "question": "What is the average order total?", "gold": "SELECT AVG(total) FROM orders", "tags": ["aggregate"]}
+{"id": "q20", "question": "What is the largest order total?", "gold": "SELECT MAX(total) FROM orders", "tags": ["aggregate"]}
+{"id": "q21", "question": "How many orders are there in each status?", "gold": "SELECT status, COUNT(*) FROM orders GROUP BY status", "tags": ["group-by"]}
+{"id": "q22", "question": "What is the total revenue of each city, highest first?", "gold": "SELECT city, SUM(total) FROM orders GROUP BY city ORDER BY SUM(total) DESC", "tags": ["group-by", "top-k"]}
+{"id": "q23", "question": "Which 3 cities have the highest average order total?", "gold": "SELECT city FROM orders GROUP BY city ORDER BY AVG(total) DESC LIMIT 3", "tags": ["group-by", "top-k"]}
+{"id": "q24", "question": "How many orders were placed in 2026?", "gold": "SELECT COUNT(*) FROM orders WHERE strftime('%Y', created) = '2026'", "tags": ["count", "date"]}
+{"id": "q25", "question": "How many orders were placed in each month of 2025? Return the month as a two-digit number, such as 03, and the count.", "gold": "SELECT strftime('%m', created), COUNT(*) FROM orders WHERE strftime('%Y', created) = '2025' GROUP BY strftime('%m', created)", "tags": ["date", "group-by"]}
+{"id": "q26", "question": "What was the total revenue in March 2026?", "gold": "SELECT SUM(total) FROM orders WHERE created >= '2026-03-01' AND created < '2026-04-01'", "tags": ["date", "aggregate"]}
+{"id": "q27", "question": "What are the 5 largest order totals?", "gold": "SELECT total FROM orders ORDER BY total DESC LIMIT 5", "tags": ["top-k"]}
+{"id": "q28", "question": "How many orders have a total above 500?", "gold": "SELECT COUNT(*) FROM orders WHERE total > 500", "tags": ["count", "filter"]}
+{"id": "q29", "question": "How many shipped orders went to Toronto?", "gold": "SELECT COUNT(*) FROM orders WHERE status = 'shipped' AND city = 'Toronto'", "tags": ["count", "filter"]}
+{"id": "q30", "question": "What is the average total of refunded orders shipped to Berlin or Munich?", "gold": "SELECT AVG(total) FROM orders WHERE status = 'refunded' AND city IN ('Berlin', 'Munich')", "tags": ["aggregate", "filter"]}
+{"id": "q31", "question": "How many orders has customer 42 placed?", "gold": "SELECT COUNT(*) FROM orders WHERE customer_id = 42", "tags": ["count", "filter"]}
+{"id": "q32", "question": "What is the total quantity of items sold across all orders?", "gold": "SELECT SUM(qty) FROM orders_items", "tags": ["child-table", "aggregate"]}
+{"id": "q33", "question": "How many units of SKU-007 were sold?", "gold": "SELECT SUM(qty) FROM orders_items WHERE sku = 'SKU-007'", "tags": ["child-table", "filter"]}
+{"id": "q34", "question": "Which SKU sold the most units?", "gold": "SELECT sku FROM orders_items GROUP BY sku ORDER BY SUM(qty) DESC LIMIT 1", "tags": ["child-table", "group-by", "top-k"]}
+{"id": "q35", "question": "On average, how many line items does an order have?", "gold": "SELECT CAST(COUNT(*) AS REAL) / (SELECT COUNT(*) FROM orders) FROM orders_items", "tags": ["child-table", "aggregate"]}
+{"id": "q36", "question": "How many orders contain SKU-001?", "gold": "SELECT COUNT(DISTINCT orders_id) FROM orders_items WHERE sku = 'SKU-001'", "tags": ["child-table", "count"]}
+{"id": "q37", "question": "What is the revenue from SKU-012 line items, counting quantity times price?", "gold": "SELECT SUM(qty * price) FROM orders_items WHERE sku = 'SKU-012'", "tags": ["child-table", "aggregate"]}
+{"id": "q38", "question": "Which 3 SKUs brought in the most revenue, counting quantity times price?", "gold": "SELECT sku FROM orders_items GROUP BY sku ORDER BY SUM(qty * price) DESC LIMIT 3", "tags": ["child-table", "top-k"]}
+{"id": "q39", "question": "How many units were sold in shipped orders?", "gold": "SELECT SUM(i.qty) FROM orders_items AS i JOIN orders AS o ON o._id = i.orders_id WHERE o.status = 'shipped'", "tags": ["child-table", "aggregate"]}
+{"id": "q40", "question": "What is the average quantity per line item for SKU-020?", "gold": "SELECT AVG(qty) FROM orders_items WHERE sku = 'SKU-020'", "tags": ["child-table", "aggregate"]}
+{"id": "q41", "question": "How many line items have a quantity of 5?", "gold": "SELECT COUNT(*) FROM orders_items WHERE qty = 5", "tags": ["child-table", "count"]}
+{"id": "q42", "question": "What is the total revenue from enterprise customers?", "gold": "SELECT SUM(o.total) FROM orders AS o JOIN customers AS c ON c._id = o.customer_id WHERE c.tier = 'enterprise'", "tags": ["join", "nildb-v1-unsupported"]}
+{"id": "q43", "question": "How many orders were placed by customers who live in London?", "gold": "SELECT COUNT(*) FROM orders AS o JOIN customers AS c ON c._id = o.customer_id WHERE c.address_city = 'London'", "tags": ["join", "nildb-v1-unsupported"]}
+{"id": "q44", "question": "What is the average order total for each customer tier?", "gold": "SELECT c.tier, AVG(o.total) FROM orders AS o JOIN customers AS c ON c._id = o.customer_id GROUP BY c.tier", "tags": ["join", "group-by", "nildb-v1-unsupported"]}
+{"id": "q45", "question": "How many customers have never placed an order?", "gold": "SELECT COUNT(*) FROM customers WHERE _id NOT IN (SELECT customer_id FROM orders)", "tags": ["join", "nildb-v1-unsupported"]}
+{"id": "q46", "question": "How many orders were created during the hours 9 through 16 UTC, inclusive?", "gold": "SELECT COUNT(*) FROM orders WHERE CAST(strftime('%H', created) AS INTEGER) BETWEEN 9 AND 16", "tags": ["date", "nildb-v1-unsupported"]}
+{"id": "q47", "question": "On which day of the week are the most orders placed? Answer with the day number, where 0 is Sunday.", "gold": "SELECT strftime('%w', created) FROM orders GROUP BY strftime('%w', created) ORDER BY COUNT(*) DESC LIMIT 1", "tags": ["date", "top-k", "nildb-v1-unsupported"]}
+{"id": "q48", "question": "How many orders have a total between 100 and 200?", "gold": "SELECT COUNT(*) FROM orders WHERE total BETWEEN 100 AND 200", "tags": ["count", "filter"]}
+{"id": "q49", "question": "How many orders are paid or shipped?", "gold": "SELECT COUNT(*) FROM orders WHERE status IN ('paid', 'shipped')", "tags": ["count", "filter"]}
+{"id": "q50", "question": "List the ids of orders above 900 that went to Lyon.", "gold": "SELECT _id FROM orders WHERE total > 900 AND city = 'Lyon'", "tags": ["filter"]}
+{"id": "q51", "question": "How many customers have a name starting with A?", "gold": "SELECT COUNT(*) FROM customers WHERE name LIKE 'A%'", "tags": ["count", "filter"]}
+{"id": "q52", "question": "What is the smallest order total in each status?", "gold": "SELECT status, MIN(total) FROM orders GROUP BY status", "tags": ["group-by", "aggregate"]}
+{"id": "q53", "question": "How many different customers placed orders in 2026?", "gold": "SELECT COUNT(DISTINCT customer_id) FROM orders WHERE strftime('%Y', created) = '2026'", "tags": ["distinct", "date"]}
+{"id": "q54", "question": "Which status has the highest average order total?", "gold": "SELECT status FROM orders GROUP BY status ORDER BY AVG(total) DESC LIMIT 1", "tags": ["group-by", "top-k"]}
+{"id": "q55", "question": "How many orders went to Seattle in 2025?", "gold": "SELECT COUNT(*) FROM orders WHERE city = 'Seattle' AND strftime('%Y', created) = '2025'", "tags": ["count", "date", "filter"]}
+{"id": "q56", "question": "What was the total revenue in each year? Return the year and the revenue.", "gold": "SELECT strftime('%Y', created), SUM(total) FROM orders GROUP BY strftime('%Y', created)", "tags": ["date", "group-by"]}
+{"id": "q57", "question": "How many customers signed up before 2024?", "gold": "SELECT COUNT(*) FROM customers WHERE signup < '2024-01-01'", "tags": ["count", "date"]}
+{"id": "q58", "question": "Which cities have orders been shipped to?", "gold": "SELECT DISTINCT city FROM orders", "tags": ["distinct"]}
+{"id": "q59", "question": "How many cities have more than 1000 orders?", "gold": "SELECT COUNT(*) FROM (SELECT city FROM orders GROUP BY city HAVING COUNT(*) > 1000)", "tags": ["group-by", "count"]}
+{"id": "q60", "question": "How many orders contain more than 3 line items?", "gold": "SELECT COUNT(*) FROM (SELECT orders_id FROM orders_items GROUP BY orders_id HAVING COUNT(*) > 3)", "tags": ["child-table", "group-by", "count"]}

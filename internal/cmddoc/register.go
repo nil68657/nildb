@@ -17,6 +17,12 @@
 // writes; outside it, a command that writes several documents uses one
 // batch of its own that reads its own writes, so a repeated _id or unique
 // value inside the command is caught.
+//
+// Time-series collections (DOC.CREATE ... TIMESERIES) keep their rows in
+// internal/tsstore, which WithTimeSeries connects; timeseries.go routes
+// their writes there and refuses what they do not support (design
+// sections 4.1, 4.8, 4.9 and 9.2). Their reads go through query like any
+// other collection's.
 package cmddoc
 
 import (
@@ -24,21 +30,29 @@ import (
 	"github.com/nil68657/nildb/internal/command"
 	"github.com/nil68657/nildb/internal/docstore"
 	"github.com/nil68657/nildb/internal/query"
+	"github.com/nil68657/nildb/internal/tsstore"
 )
 
 type handlers struct {
 	cat *catalog.Catalog
 	ds  *docstore.Store
 	q   *query.Engine
+	ts  *tsstore.Store // nil: time-series collections are not enabled
 }
+
+// Option configures one Register call.
+type Option func(*handlers)
 
 // Register adds the DOC.* commands to r. cat and ds are the catalog and
 // the write path over the server's store; q is the query engine, whose
 // cursor table DOC.CURSOR serves for DOC.* and NIL.* cursors alike, so
 // internal/analytics must be given the same engine. Close q after the
 // server stops and before the store closes.
-func Register(r *command.Registry, cat *catalog.Catalog, ds *docstore.Store, q *query.Engine) {
+func Register(r *command.Registry, cat *catalog.Catalog, ds *docstore.Store, q *query.Engine, opts ...Option) {
 	h := &handlers{cat: cat, ds: ds, q: q}
+	for _, o := range opts {
+		o(h)
+	}
 	r.Register(h.specs()...)
 }
 
@@ -51,9 +65,9 @@ func (h *handlers) specs() []command.Spec {
 	write := command.Write
 	ddl := command.Write | command.NoMulti
 	return []command.Spec{
-		{Name: "doc.create", Arity: 2, Flags: ddl, Group: group, Since: since,
-			Summary: "Creates a collection.", Run: h.create},
-		{Name: "doc.drop", Arity: 2, Flags: ddl, Keys: h.collKeys(), Group: group, Since: since,
+		{Name: "doc.create", Arity: -2, Flags: ddl, Group: group, Since: since,
+			Summary: "Creates a collection, or with TIMESERIES a time-series collection.", Run: h.create},
+		{Name: "doc.drop", Arity: 2, Flags: ddl, Keys: h.collKeys(nil), Group: group, Since: since,
 			Summary: "Drops a collection with its documents and indexes.", Run: h.drop},
 		{Name: "doc.collections", Arity: -1, Flags: read, Group: group, Since: since,
 			Summary: "Lists collections, optionally of one database prefix.", Run: h.collections},
@@ -61,7 +75,7 @@ func (h *handlers) specs() []command.Spec {
 			Summary: "Returns a collection's document count and approximate sizes.", Run: h.stats},
 		{Name: "doc.createindex", Arity: -3, Flags: ddl, Keys: h.createIndexKeys, Group: group, Since: since,
 			Summary: "Creates and builds a btree or 2dsphere index.", Run: h.createIndex},
-		{Name: "doc.dropindex", Arity: 3, Flags: ddl, Keys: h.collKeys(), Group: group, Since: since,
+		{Name: "doc.dropindex", Arity: 3, Flags: ddl, Keys: h.collKeys(refuseTSIndex), Group: group, Since: since,
 			Summary: "Drops an index by name, or every index with *.", Run: h.dropIndex},
 		{Name: "doc.indexes", Arity: 2, Flags: read, Group: group, Since: since,
 			Summary: "Lists a collection's indexes.", Run: h.indexes},

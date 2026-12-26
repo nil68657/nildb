@@ -14,11 +14,11 @@ import (
 const keystatsCharge = 64 << 10
 
 // keystats is NIL.KEYSTATS [db]. On a fresh lease it counts the Redis keys
-// of one database, or of all layout.NumDBs, by type, and how many of them
-// carry an expiry. Keys whose expiry has passed are skipped, as every
-// Redis read skips them. It scans only the meta column family, as an
-// analytical scan: through the byte bucket, under the row cap, without
-// filling the block cache, at IO_LOW priority.
+// of one database, or of all layout.NumDBs, by type (the TS.* keys under
+// "TSDB-TYPE"), and how many of them carry an expiry. Keys whose expiry
+// has passed are skipped, as every Redis read skips them. It scans only
+// the meta column family, as an analytical scan: through the byte bucket,
+// under the row cap, without filling the block cache, at IO_LOW priority.
 func (a *Analytics) keystats(c *command.Ctx, args [][]byte) resp.Reply {
 	lo, hi := []byte{0}, []byte{layout.NumDBs}
 	db := resp.Str("all")
@@ -40,7 +40,7 @@ func (a *Analytics) keystats(c *command.Ctx, args [][]byte) resp.Reply {
 	}
 	defer s.end(false)
 
-	var byType [layout.TZSet + 1]int64
+	var byType [layout.TTimeSeries + 1]int64
 	var keys, expires, rows int64
 	owed := 0
 	charge := func() {
@@ -85,7 +85,7 @@ func (a *Analytics) keystats(c *command.Ctx, args [][]byte) resp.Reply {
 		resp.Str("keys"), resp.Int(keys),
 		resp.Str("expires"), resp.Int(expires),
 	}
-	for t := layout.TString; t <= layout.TZSet; t++ {
+	for t := layout.TString; t <= layout.TTimeSeries; t++ {
 		pairs = append(pairs, resp.Str(t.String()), resp.Int(byType[t]))
 	}
 	return resp.Map(pairs...)

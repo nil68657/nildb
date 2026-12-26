@@ -1,0 +1,12 @@
+-- Calls: COUNT(DISTINCT x), an empty argument list, a quoted function name and SQLite date functions.
+SELECT COUNT(DISTINCT customer_id), count(), "count"(*), like('a%', name), date('now', '-7 days'), julianday(created) - julianday(signup), COALESCE(a, b, 0) FROM orders
+-- want:
+-- select
+-- result (call COUNT distinct customer_id) text="COUNT(DISTINCT customer_id)"
+-- result (call count) text="count()"
+-- result (call "count" *) text="\"count\"(*)"
+-- result (call like 'a%' name) text="like('a%', name)"
+-- result (call date 'now' '-7 days') text="date('now', '-7 days')"
+-- result (- (call julianday created) (call julianday signup)) text="julianday(created) - julianday(signup)"
+-- result (call COALESCE a b 0) text="COALESCE(a, b, 0)"
+-- from orders

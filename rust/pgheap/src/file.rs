@@ -1,7 +1,8 @@
 //! Relation files and WAL segments. With `Options::track_unsynced_writes`
 //! each file remembers what it held at its last sync, so `Engine::crash` can
 //! undo, keep or tear every later write the way a power loss would. Relation
-//! files are written in whole 8 KiB pages; WAL segments are append-only.
+//! files are written in whole 8 KiB pages; WAL segments are written in order
+//! into space reserved ahead of the writes.
 
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
@@ -10,9 +11,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use nilengine_api::grow::{extend, grow_target};
 use nilengine_api::{CrashMode, Error, IoContext, Result};
 
 use crate::page::BLCKSZ;
+use crate::wal::SEG_SIZE;
 
 /// xorshift64 (Marsaglia, "Xorshift RNGs", JSS 2003), the generator the
 /// other engines' crash hooks use.
@@ -222,7 +225,12 @@ impl DataFile {
     }
 }
 
-/// One WAL segment file, written strictly in order.
+/// One WAL segment file, written strictly in order. Writes land in space
+/// reserved ahead of them, up to the segment size, because on APFS a write
+/// that extends a file waits for every `F_FULLFSYNC` in flight on the
+/// volume (`nilengine_api::grow`). The zeros past the last record read as
+/// the end of the log, as a zero-filled PostgreSQL segment does, and the
+/// next open cuts them (`reopen`).
 pub struct WalFile {
     pub file: Arc<File>,
     pub path: PathBuf,
@@ -230,6 +238,8 @@ pub struct WalFile {
     pub len: u64,
     /// Bytes known to be on stable storage.
     pub synced: u64,
+    /// Length of the file: `len` plus the space reserved past it.
+    file_len: u64,
 }
 
 impl WalFile {
@@ -247,6 +257,7 @@ impl WalFile {
             path: path.to_path_buf(),
             len: 0,
             synced: 0,
+            file_len: 0,
         })
     }
 
@@ -266,14 +277,23 @@ impl WalFile {
             path: path.to_path_buf(),
             len,
             synced: len,
+            file_len: len,
         })
     }
 
     pub fn write_at(&mut self, off: u64, data: &[u8]) -> Result<()> {
+        let end = off + data.len() as u64;
+        if end > self.file_len {
+            // grow_target is at least end; the segment caps the step.
+            let target = grow_target(self.file_len, end, BLCKSZ as u64).min(SEG_SIZE.max(end));
+            extend(&self.file, self.file_len, target)
+                .ctx(|| format!("grow {} to {target} bytes", self.path.display()))?;
+            self.file_len = target;
+        }
         self.file
             .write_all_at(data, off)
             .ctx(|| format!("append to {}", self.path.display()))?;
-        self.len = self.len.max(off + data.len() as u64);
+        self.len = self.len.max(end);
         Ok(())
     }
 

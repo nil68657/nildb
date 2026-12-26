@@ -28,7 +28,10 @@ const sweepPointDeletes = 1024
 const sweepChunk = 1024
 
 // sweepOrder is the order in which rounds visit the column families; the
-// catalog in CFDefault holds no garbage.
+// catalog in CFDefault holds no garbage. CFTS is not swept: it has no
+// compaction filter on RocksDB either, and internal/tsstore deletes its
+// garbage itself (expired partitions, sealed head windows, dead TS.* keys,
+// and the keys of dropped collections at its Open).
 var sweepOrder = [...]CF{CFMeta, CFSub, CFZScore, CFDoc, CFIdx, CFGeo, CFCol}
 
 // sweeper does the work of RocksDB's three compaction filters on the Rust

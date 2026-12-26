@@ -23,16 +23,17 @@ var snapshotHelp = []string{
 	"    Print this help.",
 }
 
-// leaseReply is {id, seq, owner, created_ms, expires_ms}: a map in RESP3,
-// the same pairs flat in RESP2.
-func leaseReply(l *store.Snapshot) resp.Reply {
-	return resp.Map(
+// leaseReply is {id, seq, owner, created_ms, expires_ms} followed by the
+// extra pairs: a map in RESP3, the same pairs flat in RESP2.
+func leaseReply(l *store.Snapshot, extra ...resp.Reply) resp.Reply {
+	pairs := append([]resp.Reply{
 		resp.Str("id"), resp.Int(int64(l.ID)),
 		resp.Str("seq"), resp.Int(int64(l.Seq)),
 		resp.Str("owner"), resp.Str(l.Owner),
 		resp.Str("created_ms"), resp.Int(l.Created.UnixMilli()),
 		resp.Str("expires_ms"), resp.Int(l.Expires.UnixMilli()),
-	)
+	}, extra...)
+	return resp.Map(pairs...)
 }
 
 // snapshotCreate is NIL.SNAPSHOT CREATE [TTL seconds].
@@ -76,13 +77,22 @@ func (a *Analytics) snapshotRelease(_ *command.Ctx, args [][]byte) resp.Reply {
 	return resp.Int(1)
 }
 
-// snapshotList is NIL.SNAPSHOT LIST: the unexpired leases by id.
+// snapshotList is NIL.SNAPSHOT LIST: the unexpired leases by id. With a
+// time-series store each lease also carries ts_bytes_since_created, the
+// bytes written to the ts column family since the lease was taken (at
+// one-second resolution, for at most an hour back), which the lease keeps
+// on disk until it ends.
 func (a *Analytics) snapshotList(c *command.Ctx, _ [][]byte) resp.Reply {
 	var items []resp.Reply
 	for _, l := range a.st.Leases() {
-		if c.Now.Before(l.Expires) {
-			items = append(items, leaseReply(l))
+		if !c.Now.Before(l.Expires) {
+			continue
 		}
+		var extra []resp.Reply
+		if a.ts != nil {
+			extra = []resp.Reply{resp.Str("ts_bytes_since_created"), resp.Int(a.ts.BytesWrittenSince(l.Created))}
+		}
+		items = append(items, leaseReply(l, extra...))
 	}
 	return resp.Array(items...)
 }

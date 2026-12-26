@@ -328,3 +328,42 @@ func TestValueRange(t *testing.T) {
 		}
 	}
 }
+
+// TestAppendEscaped pins the escape that ts label keys use: 0x00 becomes
+// 0x00 0xFF and a 0x00 ends the string. It is AppendString without the
+// TString byte, so the two must agree on every input.
+func TestAppendEscaped(t *testing.T) {
+	cases := []struct{ in, hex string }{
+		{"", "00"},
+		{"a", "61" + "00"},
+		{"a\x00", "61" + "00ff" + "00"},
+		{"\x00", "00ff" + "00"},
+		{"\x00\x00", "00ff" + "00ff" + "00"},
+		{"ab\x00c", "6162" + "00ff" + "63" + "00"},
+		{"\xff", "ff" + "00"},
+	}
+	for _, c := range cases {
+		got := AppendEscaped([]byte{0xAB}, []byte(c.in))
+		if got[0] != 0xAB {
+			t.Errorf("AppendEscaped(%q) overwrote dst", c.in)
+		}
+		if h := hex.EncodeToString(got[1:]); h != c.hex {
+			t.Errorf("AppendEscaped(%q) = %s, want %s", c.in, h, c.hex)
+		}
+		if s := AppendString(nil, c.in); !bytes.Equal(s[1:], got[1:]) || s[0] != TString {
+			t.Errorf("AppendString(%q) = %x, AppendEscaped gives %x", c.in, s, got[1:])
+		}
+	}
+	if got := AppendEscaped(nil, nil); !bytes.Equal(got, []byte{0}) {
+		t.Errorf("AppendEscaped(nil, nil) = %x, want 00", got)
+	}
+	// Escaped strings sort as their contents do, so "a" sorts before
+	// "a\x00", which sorts before "a\x01".
+	order := []string{"", "\x00", "a", "a\x00", "a\x00\x00", "a\x00b", "a\x01", "b"}
+	for i := 1; i < len(order); i++ {
+		lo, hi := AppendEscaped(nil, []byte(order[i-1])), AppendEscaped(nil, []byte(order[i]))
+		if bytes.Compare(lo, hi) >= 0 {
+			t.Errorf("AppendEscaped(%q) = %x does not sort before AppendEscaped(%q) = %x", order[i-1], lo, order[i], hi)
+		}
+	}
+}

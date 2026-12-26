@@ -74,15 +74,27 @@ const CodeMemoryLimit = 292
 // section 7).
 const fetchBatch = 64
 
-// Stats accumulates what analytical runs read, for INFO analytics.
+// Stats accumulates what analytical runs read, for INFO analytics. The
+// block counters belong to time-series plans (design section 5.4): the row
+// path never moves them.
 type Stats struct {
 	Rows  atomic.Int64 // documents read
 	Bytes atomic.Int64 // key plus value bytes of every iterator step and row
+
+	Blocks            atomic.Int64 // column blocks the block executor ran
+	ChunksDecoded     atomic.Int64 // chunk parts whose bodies were decoded
+	ChunksFromHeaders atomic.Int64 // chunk parts answered from their headers
+	HeadRows          atomic.Int64 // unsealed head rows read
+
+	// LastMemPeak is the Accountant peak of the run that flushed last: the
+	// most bytes its blocking stages held at once.
+	LastMemPeak atomic.Int64
 }
 
 // Exec is the state one run of a plan shares across its operators: the
 // reader, the read profile and the limits. One goroutine drives a run at a
-// time; a cursor serialises its reads.
+// time; a cursor serialises its reads. The block executor's workers share
+// it too, and touch only shared, mem and stats while they run.
 type Exec struct {
 	r        store.Reader
 	mode     Mode
@@ -98,6 +110,11 @@ type Exec struct {
 	flushR, flushB  int64 // already added to stats
 	owed            int   // bytes read but not yet taken from the bucket
 	checkedDeadline int64
+
+	// shared counts the rows block workers charge from several goroutines:
+	// each decoded block once and each header-answered part as one row
+	// (design A20).
+	shared atomic.Int64
 }
 
 func newExec(o Options, live store.Reader) *Exec {
@@ -118,7 +135,7 @@ func newExec(o Options, live store.Reader) *Exec {
 }
 
 // Rows returns the number of documents the run has read.
-func (x *Exec) Rows() int64 { return x.rows }
+func (x *Exec) Rows() int64 { return x.rows + x.shared.Load() }
 
 // Bytes returns the key and value bytes the run has read.
 func (x *Exec) Bytes() int64 { return x.bytes }
@@ -162,6 +179,57 @@ func (x *Exec) row(n int) error {
 	return nil
 }
 
+// chargeRows charges n rows from a block worker against the row cap and
+// checks the deadline. It is safe for concurrent use; the worker that
+// pushes the total past the cap gets ErrRowLimit, so every worker stops
+// within one block of it.
+func (x *Exec) chargeRows(n int64) error {
+	t := x.shared.Add(n)
+	if x.maxRows > 0 && x.rows+t > x.maxRows {
+		return ErrRowLimit
+	}
+	return x.checkDeadline()
+}
+
+// countRow charges one row of a time-series row scan: the row cap and,
+// every 256 rows, the deadline. The scan's view has already charged the
+// bytes it read to the bucket, so countRow takes nothing from it.
+func (x *Exec) countRow() error {
+	x.rows++
+	if x.maxRows > 0 && x.rows+x.shared.Load() > x.maxRows {
+		return ErrRowLimit
+	}
+	if !x.deadline.IsZero() && x.rows-x.checkedDeadline >= 256 {
+		x.checkedDeadline = x.rows
+		if time.Now().After(x.deadline) {
+			return ErrTimeout
+		}
+	}
+	return nil
+}
+
+// countBlocks adds to the block counters of Stats (design section 5.4):
+// blocks the block executor ran, parts whose bodies were decoded, parts
+// answered from their headers and head rows read. Safe for concurrent use.
+func (x *Exec) countBlocks(blocks, decoded, headers, headRows int64) {
+	s := x.stats
+	if s == nil {
+		return
+	}
+	if blocks != 0 {
+		s.Blocks.Add(blocks)
+	}
+	if decoded != 0 {
+		s.ChunksDecoded.Add(decoded)
+	}
+	if headers != 0 {
+		s.ChunksFromHeaders.Add(headers)
+	}
+	if headRows != 0 {
+		s.HeadRows.Add(headRows)
+	}
+}
+
 // checkDeadline reports ErrTimeout once the batch deadline has passed. In-
 // memory stages call it as they work.
 func (x *Exec) checkDeadline() error {
@@ -171,16 +239,19 @@ func (x *Exec) checkDeadline() error {
 	return nil
 }
 
-// flush pays the bucket what is owed and adds this run's counts to stats.
+// flush pays the bucket what is owed, adds this run's counts to stats and
+// records its memory peak there.
 func (x *Exec) flush() {
 	if x.bucket != nil && x.owed > 0 {
 		x.bucket.Take(x.owed)
 		x.owed = 0
 	}
 	if x.stats != nil {
-		x.stats.Rows.Add(x.rows - x.flushR)
+		rows := x.Rows()
+		x.stats.Rows.Add(rows - x.flushR)
 		x.stats.Bytes.Add(x.bytes - x.flushB)
-		x.flushR, x.flushB = x.rows, x.bytes
+		x.stats.LastMemPeak.Store(x.mem.Peak())
+		x.flushR, x.flushB = rows, x.bytes
 	}
 }
 

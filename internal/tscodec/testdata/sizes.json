@@ -1,0 +1,8 @@
+{
+  "date": "2026-10-20",
+  "data": "L11 M7: 1,000 series x 1,440 TSBS cpu samples, exact 10 s from 2026-10-20T00:00Z, PCG seed (1, 1440); jitter: 0 to 999 ms on every timestamp, PCG seed (2, 999); 1-hour parts, 60 KiB cap; body bytes only",
+  "narrow_body_bytes_per_sample": 0.597,
+  "wide_body_bytes_per_sample": 0.449,
+  "jitter_narrow_body_bytes_per_sample": 2.463,
+  "jitter_encfloat_body_bytes_per_sample": 2.744
+}

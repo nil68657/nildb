@@ -1,0 +1,912 @@
+{
+  "about": "Design section 8.6 expression rules: / and % are guarded against a zero or NULL divisor, integer operands divide as integers, a CAST AS REAL that feeds a division is dropped, and CAST elsewhere follows the numbers-and-date-functions rule.",
+  "schema": "shop",
+  "cases": [
+    {
+      "sql": "SELECT total / qty FROM orders",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$project": {
+              "_id": 0,
+              "_1": {
+                "$cond": [
+                  {
+                    "$or": [
+                      {
+                        "$eq": [
+                          "$qty",
+                          0
+                        ]
+                      },
+                      {
+                        "$lte": [
+                          "$qty",
+                          null
+                        ]
+                      }
+                    ]
+                  },
+                  null,
+                  {
+                    "$divide": [
+                      "$total",
+                      "$qty"
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        ],
+        "columns": [
+          "total / qty"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT qty / 2 FROM orders",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$project": {
+              "_id": 0,
+              "_1": {
+                "$divide": [
+                  {
+                    "$subtract": [
+                      "$qty",
+                      {
+                        "$mod": [
+                          "$qty",
+                          2
+                        ]
+                      }
+                    ]
+                  },
+                  2
+                ]
+              }
+            }
+          }
+        ],
+        "columns": [
+          "qty / 2"
+        ],
+        "fields": [
+          "_1"
+        ],
+        "warnings": [
+          "int-division"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT qty / customer_id FROM orders",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$project": {
+              "_id": 0,
+              "_1": {
+                "$cond": [
+                  {
+                    "$or": [
+                      {
+                        "$eq": [
+                          "$customer_id",
+                          0
+                        ]
+                      },
+                      {
+                        "$lte": [
+                          "$customer_id",
+                          null
+                        ]
+                      }
+                    ]
+                  },
+                  null,
+                  {
+                    "$divide": [
+                      {
+                        "$subtract": [
+                          "$qty",
+                          {
+                            "$mod": [
+                              "$qty",
+                              "$customer_id"
+                            ]
+                          }
+                        ]
+                      },
+                      "$customer_id"
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        ],
+        "columns": [
+          "qty / customer_id"
+        ],
+        "fields": [
+          "_1"
+        ],
+        "warnings": [
+          "int-division"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT CAST(qty AS REAL) / customer_id FROM orders",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$project": {
+              "_id": 0,
+              "_1": {
+                "$cond": [
+                  {
+                    "$or": [
+                      {
+                        "$eq": [
+                          "$customer_id",
+                          0
+                        ]
+                      },
+                      {
+                        "$lte": [
+                          "$customer_id",
+                          null
+                        ]
+                      }
+                    ]
+                  },
+                  null,
+                  {
+                    "$divide": [
+                      "$qty",
+                      "$customer_id"
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        ],
+        "columns": [
+          "CAST(qty AS REAL) / customer_id"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT qty / CAST(customer_id AS FLOAT) FROM orders",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$project": {
+              "_id": 0,
+              "_1": {
+                "$cond": [
+                  {
+                    "$or": [
+                      {
+                        "$eq": [
+                          "$customer_id",
+                          0
+                        ]
+                      },
+                      {
+                        "$lte": [
+                          "$customer_id",
+                          null
+                        ]
+                      }
+                    ]
+                  },
+                  null,
+                  {
+                    "$divide": [
+                      "$qty",
+                      "$customer_id"
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        ],
+        "columns": [
+          "qty / CAST(customer_id AS FLOAT)"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT CAST(SUM(qty) AS REAL) / COUNT(*) FROM orders",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$group": {
+              "_id": null,
+              "_h1": {
+                "$sum": "$qty"
+              },
+              "_h1n": {
+                "$sum": {
+                  "$cond": [
+                    {
+                      "$gt": [
+                        "$qty",
+                        null
+                      ]
+                    },
+                    1,
+                    0
+                  ]
+                }
+              },
+              "_h2": {
+                "$sum": 1
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": {
+                "$cond": [
+                  {
+                    "$or": [
+                      {
+                        "$eq": [
+                          "$_h2",
+                          0
+                        ]
+                      },
+                      {
+                        "$lte": [
+                          "$_h2",
+                          null
+                        ]
+                      }
+                    ]
+                  },
+                  null,
+                  {
+                    "$divide": [
+                      {
+                        "$cond": [
+                          {
+                            "$eq": [
+                              "$_h1n",
+                              0
+                            ]
+                          },
+                          null,
+                          "$_h1"
+                        ]
+                      },
+                      "$_h2"
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        ],
+        "columns": [
+          "CAST(SUM(qty) AS REAL) / COUNT(*)"
+        ],
+        "fields": [
+          "_1"
+        ],
+        "emptyRow": [
+          null
+        ]
+      }
+    },
+    {
+      "sql": "SELECT total / 0, qty % 0, qty / NULL FROM orders",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$project": {
+              "_id": 0,
+              "_1": {
+                "$literal": null
+              },
+              "_2": {
+                "$literal": null
+              },
+              "_3": {
+                "$literal": null
+              }
+            }
+          }
+        ],
+        "columns": [
+          "total / 0",
+          "qty % 0",
+          "qty / NULL"
+        ],
+        "fields": [
+          "_1",
+          "_2",
+          "_3"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT qty % customer_id, total % 2, qty % 2.5 FROM orders",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$project": {
+              "_id": 0,
+              "_1": {
+                "$cond": [
+                  {
+                    "$or": [
+                      {
+                        "$eq": [
+                          "$customer_id",
+                          0
+                        ]
+                      },
+                      {
+                        "$lte": [
+                          "$customer_id",
+                          null
+                        ]
+                      }
+                    ]
+                  },
+                  null,
+                  {
+                    "$mod": [
+                      "$qty",
+                      "$customer_id"
+                    ]
+                  }
+                ]
+              },
+              "_2": {
+                "$mod": [
+                  {
+                    "$subtract": [
+                      "$total",
+                      {
+                        "$mod": [
+                          "$total",
+                          1
+                        ]
+                      }
+                    ]
+                  },
+                  2
+                ]
+              },
+              "_3": {
+                "$mod": [
+                  "$qty",
+                  {
+                    "$subtract": [
+                      2.5,
+                      {
+                        "$mod": [
+                          2.5,
+                          1
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        ],
+        "columns": [
+          "qty % customer_id",
+          "total % 2",
+          "qty % 2.5"
+        ],
+        "fields": [
+          "_1",
+          "_2",
+          "_3"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT CAST(qty AS REAL), CAST(total AS INTEGER), CAST(qty AS INTEGER) FROM orders",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$project": {
+              "_id": 0,
+              "_1": {
+                "$multiply": [
+                  "$qty",
+                  1.0
+                ]
+              },
+              "_2": {
+                "$subtract": [
+                  "$total",
+                  {
+                    "$mod": [
+                      "$total",
+                      1
+                    ]
+                  }
+                ]
+              },
+              "_3": "$qty"
+            }
+          }
+        ],
+        "columns": [
+          "CAST(qty AS REAL)",
+          "CAST(total AS INTEGER)",
+          "CAST(qty AS INTEGER)"
+        ],
+        "fields": [
+          "_1",
+          "_2",
+          "_3"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT CAST('12abc' AS INTEGER), CAST('2.5' AS REAL), CAST(7 AS TEXT) FROM orders",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$project": {
+              "_id": 0,
+              "_1": {
+                "$literal": 12
+              },
+              "_2": {
+                "$literal": 2.5
+              },
+              "_3": "7"
+            }
+          }
+        ],
+        "columns": [
+          "CAST('12abc' AS INTEGER)",
+          "CAST('2.5' AS REAL)",
+          "CAST(7 AS TEXT)"
+        ],
+        "fields": [
+          "_1",
+          "_2",
+          "_3"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT -qty, +total, -(-5), 2 + 3 * 4 FROM orders",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$project": {
+              "_id": 0,
+              "_1": {
+                "$subtract": [
+                  0,
+                  "$qty"
+                ]
+              },
+              "_2": "$total",
+              "_3": {
+                "$literal": 5
+              },
+              "_4": {
+                "$literal": 14
+              }
+            }
+          }
+        ],
+        "columns": [
+          "-qty",
+          "+total",
+          "-(-5)",
+          "2 + 3 * 4"
+        ],
+        "fields": [
+          "_1",
+          "_2",
+          "_3",
+          "_4"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT qty + total, qty - 1, qty * total FROM orders",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$project": {
+              "_id": 0,
+              "_1": {
+                "$add": [
+                  "$qty",
+                  "$total"
+                ]
+              },
+              "_2": {
+                "$subtract": [
+                  "$qty",
+                  1
+                ]
+              },
+              "_3": {
+                "$multiply": [
+                  "$qty",
+                  "$total"
+                ]
+              }
+            }
+          }
+        ],
+        "columns": [
+          "qty + total",
+          "qty - 1",
+          "qty * total"
+        ],
+        "fields": [
+          "_1",
+          "_2",
+          "_3"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT COALESCE(total, qty, 0), IFNULL(total, -1), NULLIF(qty, 3) FROM orders",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$project": {
+              "_id": 0,
+              "_1": {
+                "$ifNull": [
+                  "$total",
+                  "$qty",
+                  0
+                ]
+              },
+              "_2": {
+                "$ifNull": [
+                  "$total",
+                  -1
+                ]
+              },
+              "_3": {
+                "$cond": [
+                  {
+                    "$eq": [
+                      "$qty",
+                      3
+                    ]
+                  },
+                  null,
+                  "$qty"
+                ]
+              }
+            }
+          }
+        ],
+        "columns": [
+          "COALESCE(total, qty, 0)",
+          "IFNULL(total, -1)",
+          "NULLIF(qty, 3)"
+        ],
+        "fields": [
+          "_1",
+          "_2",
+          "_3"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT status || '-' || city, LOWER(status), UPPER(city), city || qty FROM orders",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$project": {
+              "_id": 0,
+              "_1": {
+                "$concat": [
+                  "$status",
+                  "-",
+                  "$city"
+                ]
+              },
+              "_2": {
+                "$cond": [
+                  {
+                    "$gt": [
+                      "$status",
+                      null
+                    ]
+                  },
+                  {
+                    "$toLower": [
+                      "$status"
+                    ]
+                  },
+                  null
+                ]
+              },
+              "_3": {
+                "$cond": [
+                  {
+                    "$gt": [
+                      "$city",
+                      null
+                    ]
+                  },
+                  {
+                    "$toUpper": [
+                      "$city"
+                    ]
+                  },
+                  null
+                ]
+              },
+              "_4": {
+                "$concat": [
+                  "$city",
+                  {
+                    "$cond": [
+                      {
+                        "$gt": [
+                          "$qty",
+                          null
+                        ]
+                      },
+                      {
+                        "$toLower": [
+                          "$qty"
+                        ]
+                      },
+                      null
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        ],
+        "columns": [
+          "status || '-' || city",
+          "LOWER(status)",
+          "UPPER(city)",
+          "city || qty"
+        ],
+        "fields": [
+          "_1",
+          "_2",
+          "_3",
+          "_4"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT status = 'paid', total > 10, total IS NULL, NOT status = 'paid' FROM orders",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$project": {
+              "_id": 0,
+              "_1": {
+                "$cond": [
+                  {
+                    "$eq": [
+                      "$status",
+                      "paid"
+                    ]
+                  },
+                  1,
+                  {
+                    "$cond": [
+                      {
+                        "$and": [
+                          {
+                            "$gt": [
+                              "$status",
+                              null
+                            ]
+                          },
+                          {
+                            "$ne": [
+                              "$status",
+                              "paid"
+                            ]
+                          }
+                        ]
+                      },
+                      0,
+                      null
+                    ]
+                  }
+                ]
+              },
+              "_2": {
+                "$cond": [
+                  {
+                    "$gt": [
+                      "$total",
+                      10
+                    ]
+                  },
+                  1,
+                  {
+                    "$cond": [
+                      {
+                        "$and": [
+                          {
+                            "$gt": [
+                              "$total",
+                              null
+                            ]
+                          },
+                          {
+                            "$lte": [
+                              "$total",
+                              10
+                            ]
+                          }
+                        ]
+                      },
+                      0,
+                      null
+                    ]
+                  }
+                ]
+              },
+              "_3": {
+                "$cond": [
+                  {
+                    "$lte": [
+                      "$total",
+                      null
+                    ]
+                  },
+                  1,
+                  0
+                ]
+              },
+              "_4": {
+                "$cond": [
+                  {
+                    "$and": [
+                      {
+                        "$gt": [
+                          "$status",
+                          null
+                        ]
+                      },
+                      {
+                        "$ne": [
+                          "$status",
+                          "paid"
+                        ]
+                      }
+                    ]
+                  },
+                  1,
+                  {
+                    "$cond": [
+                      {
+                        "$eq": [
+                          "$status",
+                          "paid"
+                        ]
+                      },
+                      0,
+                      null
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        ],
+        "columns": [
+          "status = 'paid'",
+          "total > 10",
+          "total IS NULL",
+          "NOT status = 'paid'"
+        ],
+        "fields": [
+          "_1",
+          "_2",
+          "_3",
+          "_4"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT 9223372036854775807 + 1, -9223372036854775808, 0x10, 1e3 FROM orders",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$project": {
+              "_id": 0,
+              "_1": {
+                "$literal": 9.223372036854776E+18
+              },
+              "_2": {
+                "$literal": -9223372036854775808
+              },
+              "_3": {
+                "$literal": 16
+              },
+              "_4": {
+                "$literal": 1000.0
+              }
+            }
+          }
+        ],
+        "columns": [
+          "9223372036854775807 + 1",
+          "-9223372036854775808",
+          "0x10",
+          "1e3"
+        ],
+        "fields": [
+          "_1",
+          "_2",
+          "_3",
+          "_4"
+        ]
+      }
+    }
+  ]
+}

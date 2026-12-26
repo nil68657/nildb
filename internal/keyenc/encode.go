@@ -203,6 +203,12 @@ func invert(b []byte) {
 	}
 }
 
+// AppendEscaped appends s with every 0x00 written as 0x00 0xFF, then the
+// 0x00 terminator. It is the escape AppendString writes after its TString
+// byte, without that byte; the ts column family's label keys use it for
+// label names and values (layout.TSLabelKey).
+func AppendEscaped(dst []byte, s []byte) []byte { return appendEscaped(dst, s) }
+
 // appendEscaped appends s with every 0x00 written as 0x00 0xFF, then the
 // 0x00 terminator.
 func appendEscaped[T ~string | ~[]byte](dst []byte, s T) []byte {

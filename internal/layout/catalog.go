@@ -8,18 +8,66 @@ import (
 // Catalog records in the default column family. Keys are printable so
 // ROCKS.SCAN default reads like a directory.
 //
-//	| 0x00 |                    ->  "nildb-layout-1"
-//	| 'c' | namespace |         ->  BSON {coll_id, created_ms}
+//	| 0x00 |                    ->  "nildb-layout-1", "nildb-layout-2" or "nildb-layout-3"
+//	| 'c' | namespace |         ->  BSON {coll_id, created_ms, timeseries, aliases}
 //	| 'i' | coll_id (4) | name | ->  BSON index record
 //	| 'n' | coll_id (4) |       ->  int64 LE document count (merge nildb.i64add)
 //	| 's' | name |              ->  next id u32 ("coll", "idx"), last version u64 ("version"), big-endian
 
 // LayoutMarkerKey is the key of the layout marker. Open refuses a store
-// whose marker is not LayoutMarker.
+// whose marker LayoutLevel does not know.
 var LayoutMarkerKey = []byte{0}
 
-// LayoutMarker is the value stored under LayoutMarkerKey.
+// LayoutMarker is the value Open stores under LayoutMarkerKey in a new
+// database.
 const LayoutMarker = "nildb-layout-1"
+
+// LayoutMarker2 replaces LayoutMarker in the batch that records the first
+// time-series collection, so a binary that predates time series refuses
+// the directory instead of reading collection records without their
+// timeseries options. Nothing writes LayoutMarker back.
+const LayoutMarker2 = "nildb-layout-2"
+
+// LayoutMarker3 marks the phase 2 format. The batch that records the
+// first field alias of a store writes it over LayoutMarker or
+// LayoutMarker2, and so does the seal batch that commits the first chunk
+// part with tscodec.FlagStrStats (server-aliases.md 3.2). A phase 1
+// binary accepts only the first two markers, so it refuses the directory
+// at open instead of dropping the aliases or failing on the first such
+// part. Nothing writes a lower marker over it.
+const LayoutMarker3 = "nildb-layout-3"
+
+// MaxLayoutLevel is the highest level LayoutLevel returns.
+const MaxLayoutLevel = 3
+
+// LayoutLevel returns 1, 2 or 3 for LayoutMarker, LayoutMarker2 and
+// LayoutMarker3, and 0 for any other value. Level n allows everything the
+// levels below it allow.
+func LayoutLevel(marker string) int {
+	switch marker {
+	case LayoutMarker:
+		return 1
+	case LayoutMarker2:
+		return 2
+	case LayoutMarker3:
+		return 3
+	}
+	return 0
+}
+
+// LayoutMarkerOf returns the marker of level n, or "" for a level
+// LayoutLevel never returns.
+func LayoutMarkerOf(n int) string {
+	switch n {
+	case 1:
+		return LayoutMarker
+	case 2:
+		return LayoutMarker2
+	case 3:
+		return LayoutMarker3
+	}
+	return ""
+}
 
 // Catalog key tags, the first byte of each record kind.
 const (

@@ -1,0 +1,514 @@
+{
+  "about": "Design section 8.6: literals convert by the column's sampled kind. 1, 0, TRUE and FALSE against a bool column become booleans; a 24-hex string against an ObjectId column becomes an ObjectId; a scalar array is JSON text in the SQLite copy, so it is never a $match.",
+  "schema": "kinds",
+  "cases": [
+    {
+      "sql": "SELECT n FROM k WHERE flag = 1",
+      "want": {
+        "kind": "find",
+        "ns": "kinds.k",
+        "filter": {
+          "flag": true
+        },
+        "projection": {
+          "_id": 0,
+          "n": 1
+        },
+        "columns": [
+          "n"
+        ],
+        "fields": [
+          "n"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT n FROM k WHERE flag = TRUE",
+      "want": {
+        "kind": "find",
+        "ns": "kinds.k",
+        "filter": {
+          "flag": true
+        },
+        "projection": {
+          "_id": 0,
+          "n": 1
+        },
+        "columns": [
+          "n"
+        ],
+        "fields": [
+          "n"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT n FROM k WHERE flag = 0",
+      "want": {
+        "kind": "find",
+        "ns": "kinds.k",
+        "filter": {
+          "flag": false
+        },
+        "projection": {
+          "_id": 0,
+          "n": 1
+        },
+        "columns": [
+          "n"
+        ],
+        "fields": [
+          "n"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT n FROM k WHERE flag <> 1",
+      "want": {
+        "kind": "find",
+        "ns": "kinds.k",
+        "filter": {
+          "flag": false
+        },
+        "projection": {
+          "_id": 0,
+          "n": 1
+        },
+        "columns": [
+          "n"
+        ],
+        "fields": [
+          "n"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT n FROM k WHERE flag > 0",
+      "want": {
+        "kind": "find",
+        "ns": "kinds.k",
+        "filter": {
+          "flag": true
+        },
+        "projection": {
+          "_id": 0,
+          "n": 1
+        },
+        "columns": [
+          "n"
+        ],
+        "fields": [
+          "n"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT n FROM k WHERE flag = 2",
+      "want": {
+        "kind": "find",
+        "ns": "kinds.k",
+        "filter": {
+          "$alwaysFalse": 1
+        },
+        "projection": {
+          "_id": 0,
+          "n": 1
+        },
+        "columns": [
+          "n"
+        ],
+        "fields": [
+          "n"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT n FROM k WHERE flag",
+      "want": {
+        "kind": "find",
+        "ns": "kinds.k",
+        "filter": {
+          "flag": {
+            "$nin": [
+              0,
+              false,
+              null
+            ]
+          }
+        },
+        "projection": {
+          "_id": 0,
+          "n": 1
+        },
+        "columns": [
+          "n"
+        ],
+        "fields": [
+          "n"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT n FROM k WHERE _id = '65a1b2c3d4e5f60718293a4b'",
+      "want": {
+        "kind": "find",
+        "ns": "kinds.k",
+        "filter": {
+          "_id": {
+            "$oid": "65a1b2c3d4e5f60718293a4b"
+          }
+        },
+        "projection": {
+          "_id": 0,
+          "n": 1
+        },
+        "columns": [
+          "n"
+        ],
+        "fields": [
+          "n"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT n FROM k WHERE _id = 'not-hex'",
+      "want": {
+        "kind": "find",
+        "ns": "kinds.k",
+        "filter": {
+          "$alwaysFalse": 1
+        },
+        "projection": {
+          "_id": 0,
+          "n": 1
+        },
+        "columns": [
+          "n"
+        ],
+        "fields": [
+          "n"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT n FROM k WHERE _id IN ('65a1b2c3d4e5f60718293a4b', '65a1b2c3d4e5f60718293a4c')",
+      "want": {
+        "kind": "find",
+        "ns": "kinds.k",
+        "filter": {
+          "_id": {
+            "$in": [
+              {
+                "$oid": "65a1b2c3d4e5f60718293a4b"
+              },
+              {
+                "$oid": "65a1b2c3d4e5f60718293a4c"
+              }
+            ]
+          }
+        },
+        "projection": {
+          "_id": 0,
+          "n": 1
+        },
+        "columns": [
+          "n"
+        ],
+        "fields": [
+          "n"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT n FROM k WHERE tags = '[\"a\",\"b\"]'",
+      "want": {
+        "kind": "aggregate",
+        "ns": "kinds.k",
+        "pipeline": [
+          {
+            "$addFields": {
+              "__w1": {
+                "$eq": [
+                  "$tags",
+                  "[\"a\",\"b\"]"
+                ]
+              }
+            }
+          },
+          {
+            "$match": {
+              "__w1": true
+            }
+          },
+          {
+            "$unset": "__w1"
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": "$n"
+            }
+          }
+        ],
+        "columns": [
+          "n"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT n FROM k WHERE n = 4.0 AND f < 3",
+      "want": {
+        "kind": "find",
+        "ns": "kinds.k",
+        "filter": {
+          "n": 4.0,
+          "f": {
+            "$lt": 3
+          }
+        },
+        "projection": {
+          "_id": 0,
+          "n": 1
+        },
+        "columns": [
+          "n"
+        ],
+        "fields": [
+          "n"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT SUM(flag), flag + 1 FROM k",
+      "want": {
+        "kind": "aggregate",
+        "ns": "kinds.k",
+        "pipeline": [
+          {
+            "$group": {
+              "_id": null,
+              "_1": {
+                "$sum": {
+                  "$cond": [
+                    {
+                      "$eq": [
+                        "$flag",
+                        true
+                      ]
+                    },
+                    1,
+                    {
+                      "$cond": [
+                        {
+                          "$eq": [
+                            "$flag",
+                            false
+                          ]
+                        },
+                        0,
+                        "$flag"
+                      ]
+                    }
+                  ]
+                }
+              },
+              "_1n": {
+                "$sum": {
+                  "$cond": [
+                    {
+                      "$gt": [
+                        {
+                          "$cond": [
+                            {
+                              "$eq": [
+                                "$flag",
+                                true
+                              ]
+                            },
+                            1,
+                            {
+                              "$cond": [
+                                {
+                                  "$eq": [
+                                    "$flag",
+                                    false
+                                  ]
+                                },
+                                0,
+                                "$flag"
+                              ]
+                            }
+                          ]
+                        },
+                        null
+                      ]
+                    },
+                    1,
+                    0
+                  ]
+                }
+              },
+              "_b1": {
+                "$first": "$flag"
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": {
+                "$cond": [
+                  {
+                    "$eq": [
+                      "$_1n",
+                      0
+                    ]
+                  },
+                  null,
+                  "$_1"
+                ]
+              },
+              "_2": {
+                "$add": [
+                  {
+                    "$cond": [
+                      {
+                        "$eq": [
+                          "$_b1",
+                          true
+                        ]
+                      },
+                      1,
+                      {
+                        "$cond": [
+                          {
+                            "$eq": [
+                              "$_b1",
+                              false
+                            ]
+                          },
+                          0,
+                          "$_b1"
+                        ]
+                      }
+                    ]
+                  },
+                  1
+                ]
+              }
+            }
+          }
+        ],
+        "columns": [
+          "SUM(flag)",
+          "flag + 1"
+        ],
+        "fields": [
+          "_1",
+          "_2"
+        ],
+        "emptyRow": [
+          null,
+          null
+        ]
+      }
+    },
+    {
+      "sql": "SELECT s || n, s || f, s || flag FROM k",
+      "want": {
+        "kind": "aggregate",
+        "ns": "kinds.k",
+        "pipeline": [
+          {
+            "$project": {
+              "_id": 0,
+              "_1": {
+                "$concat": [
+                  "$s",
+                  {
+                    "$cond": [
+                      {
+                        "$gt": [
+                          "$n",
+                          null
+                        ]
+                      },
+                      {
+                        "$toLower": [
+                          "$n"
+                        ]
+                      },
+                      null
+                    ]
+                  }
+                ]
+              },
+              "_2": {
+                "$concat": [
+                  "$s",
+                  {
+                    "$cond": [
+                      {
+                        "$gt": [
+                          "$f",
+                          null
+                        ]
+                      },
+                      {
+                        "$toLower": [
+                          "$f"
+                        ]
+                      },
+                      null
+                    ]
+                  }
+                ]
+              },
+              "_3": {
+                "$concat": [
+                  "$s",
+                  {
+                    "$cond": [
+                      {
+                        "$eq": [
+                          "$flag",
+                          true
+                        ]
+                      },
+                      "1",
+                      {
+                        "$cond": [
+                          {
+                            "$eq": [
+                              "$flag",
+                              false
+                            ]
+                          },
+                          "0",
+                          "$flag"
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        ],
+        "columns": [
+          "s || n",
+          "s || f",
+          "s || flag"
+        ],
+        "fields": [
+          "_1",
+          "_2",
+          "_3"
+        ]
+      }
+    }
+  ]
+}

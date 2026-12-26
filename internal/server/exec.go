@@ -90,8 +90,10 @@ func (s *Server) keysOf(spec *command.Spec, db uint8, args [][]byte) ([]store.Lo
 
 // run executes one autocommit command: lock its keys, take a snapshot for
 // MultiRead, run the handler against a fresh Begin() transaction, commit
-// once if it wrote anything, touch watchers, then unlock. The reply is
-// written by the caller after the locks are gone.
+// once if it wrote anything, run the TxnState's after-commit hooks, touch
+// watchers, then unlock. The hooks run whenever the command did not fail,
+// including when it wrote nothing; a commit error or a handler panic skips
+// them. The reply is written by the caller after the locks are gone.
 func (s *Server) run(c *conn, spec *command.Spec, args [][]byte) (reply resp.Reply) {
 	db := c.DB()
 	keys, parsed, rej := s.keysOf(spec, db, args)
@@ -101,6 +103,7 @@ func (s *Server) run(c *conn, spec *command.Spec, args [][]byte) (reply resp.Rep
 	unlock := s.st.Lock(keys)
 	defer unlock()
 	ctx := s.newCtx(c, spec, db, parsed)
+	ctx.State = command.NewTxnState()
 	ctx.SetHeld(keys)
 	defer ctx.ReleaseLocks()
 	if spec.Flags&command.MultiRead != 0 {
@@ -126,7 +129,10 @@ func (s *Server) run(c *conn, spec *command.Spec, args [][]byte) (reply resp.Rep
 	} else {
 		txn.Discard()
 	}
-	s.touchAfter(ctx, spec, keys, wrote)
+	// Deferred, so a panicking hook still touches the watchers of a
+	// committed write; the recover above then replaces the reply.
+	defer s.touchAfter(ctx, spec, keys, wrote)
+	ctx.State.RunAfterCommit()
 	return reply
 }
 

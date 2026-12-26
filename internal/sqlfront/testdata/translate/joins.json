@@ -1,0 +1,613 @@
+{
+  "about": "Design section 8.9: a join between a table and its child table becomes $match, $unwind and $match; a child table alone unwinds its parent.",
+  "schema": "shop",
+  "cases": [
+    {
+      "sql": "SELECT SUM(qty) FROM orders_items",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$match": {
+              "items": {
+                "$type": "array"
+              }
+            }
+          },
+          {
+            "$unwind": "$items"
+          },
+          {
+            "$match": {
+              "items": {
+                "$type": "object"
+              }
+            }
+          },
+          {
+            "$group": {
+              "_id": null,
+              "_1": {
+                "$sum": "$items.qty"
+              },
+              "_1n": {
+                "$sum": {
+                  "$cond": [
+                    {
+                      "$gt": [
+                        "$items.qty",
+                        null
+                      ]
+                    },
+                    1,
+                    0
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": {
+                "$cond": [
+                  {
+                    "$eq": [
+                      "$_1n",
+                      0
+                    ]
+                  },
+                  null,
+                  "$_1"
+                ]
+              }
+            }
+          }
+        ],
+        "columns": [
+          "SUM(qty)"
+        ],
+        "fields": [
+          "_1"
+        ],
+        "emptyRow": [
+          null
+        ]
+      }
+    },
+    {
+      "sql": "SELECT sku, qty FROM orders_items WHERE sku = 'SKU-007'",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$match": {
+              "items": {
+                "$type": "array"
+              }
+            }
+          },
+          {
+            "$unwind": "$items"
+          },
+          {
+            "$match": {
+              "items": {
+                "$type": "object"
+              },
+              "items.sku": "SKU-007"
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": "$items.sku",
+              "_2": "$items.qty"
+            }
+          }
+        ],
+        "columns": [
+          "sku",
+          "qty"
+        ],
+        "fields": [
+          "_1",
+          "_2"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT * FROM orders_items",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$match": {
+              "items": {
+                "$type": "array"
+              }
+            }
+          },
+          {
+            "$unwind": "$items"
+          },
+          {
+            "$match": {
+              "items": {
+                "$type": "object"
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": "$_id",
+              "_2": "$items.price",
+              "_3": "$items.qty",
+              "_4": "$items.sku"
+            }
+          }
+        ],
+        "columns": [
+          "orders_id",
+          "price",
+          "qty",
+          "sku"
+        ],
+        "fields": [
+          "_1",
+          "_2",
+          "_3",
+          "_4"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT orders_id, sku FROM orders_items WHERE orders_id = 2",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$match": {
+              "_id": 2,
+              "items": {
+                "$type": "array"
+              }
+            }
+          },
+          {
+            "$unwind": "$items"
+          },
+          {
+            "$match": {
+              "items": {
+                "$type": "object"
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": "$_id",
+              "_2": "$items.sku"
+            }
+          }
+        ],
+        "columns": [
+          "orders_id",
+          "sku"
+        ],
+        "fields": [
+          "_1",
+          "_2"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT o.status, SUM(oi.qty) FROM orders o JOIN orders_items oi ON o._id = oi.orders_id WHERE o.status = 'paid' GROUP BY o.status",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$match": {
+              "status": "paid",
+              "items": {
+                "$type": "array"
+              }
+            }
+          },
+          {
+            "$unwind": "$items"
+          },
+          {
+            "$match": {
+              "items": {
+                "$type": "object"
+              }
+            }
+          },
+          {
+            "$group": {
+              "_id": {
+                "k1": {
+                  "$ifNull": [
+                    "$status",
+                    null
+                  ]
+                }
+              },
+              "_2": {
+                "$sum": "$items.qty"
+              },
+              "_2n": {
+                "$sum": {
+                  "$cond": [
+                    {
+                      "$gt": [
+                        "$items.qty",
+                        null
+                      ]
+                    },
+                    1,
+                    0
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": "$_id.k1",
+              "_2": {
+                "$cond": [
+                  {
+                    "$eq": [
+                      "$_2n",
+                      0
+                    ]
+                  },
+                  null,
+                  "$_2"
+                ]
+              }
+            }
+          }
+        ],
+        "columns": [
+          "status",
+          "SUM(oi.qty)"
+        ],
+        "fields": [
+          "_1",
+          "_2"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT SUM(i.qty) FROM orders_items AS i JOIN orders AS o ON o._id = i.orders_id WHERE o.status = 'shipped'",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$match": {
+              "status": "shipped",
+              "items": {
+                "$type": "array"
+              }
+            }
+          },
+          {
+            "$unwind": "$items"
+          },
+          {
+            "$match": {
+              "items": {
+                "$type": "object"
+              }
+            }
+          },
+          {
+            "$group": {
+              "_id": null,
+              "_1": {
+                "$sum": "$items.qty"
+              },
+              "_1n": {
+                "$sum": {
+                  "$cond": [
+                    {
+                      "$gt": [
+                        "$items.qty",
+                        null
+                      ]
+                    },
+                    1,
+                    0
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": {
+                "$cond": [
+                  {
+                    "$eq": [
+                      "$_1n",
+                      0
+                    ]
+                  },
+                  null,
+                  "$_1"
+                ]
+              }
+            }
+          }
+        ],
+        "columns": [
+          "SUM(i.qty)"
+        ],
+        "fields": [
+          "_1"
+        ],
+        "emptyRow": [
+          null
+        ]
+      }
+    },
+    {
+      "sql": "SELECT o._id, i.sku FROM orders o INNER JOIN orders_items i ON i.orders_id = o._id WHERE i.qty > 1 AND o.total > 10",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$match": {
+              "total": {
+                "$gt": 10
+              },
+              "items": {
+                "$type": "array"
+              }
+            }
+          },
+          {
+            "$unwind": "$items"
+          },
+          {
+            "$match": {
+              "items": {
+                "$type": "object"
+              },
+              "items.qty": {
+                "$gt": 1
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": "$_id",
+              "_2": "$items.sku"
+            }
+          }
+        ],
+        "columns": [
+          "_id",
+          "sku"
+        ],
+        "fields": [
+          "_1",
+          "_2"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT o._id, i.sku FROM orders o LEFT JOIN orders_items i ON o._id = i.orders_id",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$unwind": {
+              "path": "$items",
+              "preserveNullAndEmptyArrays": true
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": "$_id",
+              "_2": "$items.sku"
+            }
+          }
+        ],
+        "columns": [
+          "_id",
+          "sku"
+        ],
+        "fields": [
+          "_1",
+          "_2"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT o._id FROM orders o LEFT OUTER JOIN orders_items i ON o._id = i.orders_id WHERE i.sku IS NULL",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$unwind": {
+              "path": "$items",
+              "preserveNullAndEmptyArrays": true
+            }
+          },
+          {
+            "$match": {
+              "items.sku": null
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": "$_id"
+            }
+          }
+        ],
+        "columns": [
+          "_id"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT o.*, i.* FROM orders_items i JOIN orders o ON o._id = i.orders_id LIMIT 3",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$match": {
+              "items": {
+                "$type": "array"
+              }
+            }
+          },
+          {
+            "$unwind": "$items"
+          },
+          {
+            "$match": {
+              "items": {
+                "$type": "object"
+              }
+            }
+          },
+          {
+            "$limit": 3
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": "$_id",
+              "_2": "$city",
+              "_3": "$created",
+              "_4": "$customer_id",
+              "_5": "$qty",
+              "_6": "$status",
+              "_7": "$total",
+              "_8": "$_id",
+              "_9": "$items.price",
+              "_10": "$items.qty",
+              "_11": "$items.sku"
+            }
+          }
+        ],
+        "columns": [
+          "_id",
+          "city",
+          "created",
+          "customer_id",
+          "qty",
+          "status",
+          "total",
+          "orders_id",
+          "price",
+          "qty",
+          "sku"
+        ],
+        "fields": [
+          "_1",
+          "_2",
+          "_3",
+          "_4",
+          "_5",
+          "_6",
+          "_7",
+          "_8",
+          "_9",
+          "_10",
+          "_11"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT COUNT(DISTINCT orders_id) FROM orders_items WHERE sku = 'SKU-001'",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$match": {
+              "items": {
+                "$type": "array"
+              }
+            }
+          },
+          {
+            "$unwind": "$items"
+          },
+          {
+            "$match": {
+              "items": {
+                "$type": "object"
+              },
+              "items.sku": "SKU-001"
+            }
+          },
+          {
+            "$group": {
+              "_id": null,
+              "_1": {
+                "$addToSet": {
+                  "$cond": [
+                    {
+                      "$gt": [
+                        "$_id",
+                        null
+                      ]
+                    },
+                    "$_id",
+                    "$$REMOVE"
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": {
+                "$size": [
+                  "$_1"
+                ]
+              }
+            }
+          }
+        ],
+        "columns": [
+          "COUNT(DISTINCT orders_id)"
+        ],
+        "fields": [
+          "_1"
+        ],
+        "emptyRow": [
+          0
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,587 @@
+{
+  "about": "Design section 8.7: CASE and IIF become nested $cond with else null; a simple CASE compares the repeated base with =.",
+  "schema": "shop",
+  "cases": [
+    {
+      "sql": "SELECT CASE WHEN total > 100 THEN 'big' WHEN total > 10 THEN 'mid' ELSE 'small' END FROM orders",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$project": {
+              "_id": 0,
+              "_1": {
+                "$cond": [
+                  {
+                    "$gt": [
+                      "$total",
+                      100
+                    ]
+                  },
+                  "big",
+                  {
+                    "$cond": [
+                      {
+                        "$gt": [
+                          "$total",
+                          10
+                        ]
+                      },
+                      "mid",
+                      "small"
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        ],
+        "columns": [
+          "CASE WHEN total > 100 THEN 'big' WHEN total > 10 THEN 'mid' ELSE 'small' END"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT CASE WHEN total > 100 THEN 'big' END FROM orders",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$project": {
+              "_id": 0,
+              "_1": {
+                "$cond": [
+                  {
+                    "$gt": [
+                      "$total",
+                      100
+                    ]
+                  },
+                  "big",
+                  null
+                ]
+              }
+            }
+          }
+        ],
+        "columns": [
+          "CASE WHEN total > 100 THEN 'big' END"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT CASE status WHEN 'paid' THEN 1 WHEN 'new' THEN 2 END FROM orders",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$project": {
+              "_id": 0,
+              "_1": {
+                "$cond": [
+                  {
+                    "$eq": [
+                      "$status",
+                      "paid"
+                    ]
+                  },
+                  1,
+                  {
+                    "$cond": [
+                      {
+                        "$eq": [
+                          "$status",
+                          "new"
+                        ]
+                      },
+                      2,
+                      null
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        ],
+        "columns": [
+          "CASE status WHEN 'paid' THEN 1 WHEN 'new' THEN 2 END"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT CASE status WHEN 'paid' THEN 1 ELSE 0 END FROM orders",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$project": {
+              "_id": 0,
+              "_1": {
+                "$cond": [
+                  {
+                    "$eq": [
+                      "$status",
+                      "paid"
+                    ]
+                  },
+                  1,
+                  0
+                ]
+              }
+            }
+          }
+        ],
+        "columns": [
+          "CASE status WHEN 'paid' THEN 1 ELSE 0 END"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT IIF(total > 10, 'a', 'b'), IF(qty = 1, 'one', 'many') FROM orders",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$project": {
+              "_id": 0,
+              "_1": {
+                "$cond": [
+                  {
+                    "$gt": [
+                      "$total",
+                      10
+                    ]
+                  },
+                  "a",
+                  "b"
+                ]
+              },
+              "_2": {
+                "$cond": [
+                  {
+                    "$eq": [
+                      "$qty",
+                      1
+                    ]
+                  },
+                  "one",
+                  "many"
+                ]
+              }
+            }
+          }
+        ],
+        "columns": [
+          "IIF(total > 10, 'a', 'b')",
+          "IF(qty = 1, 'one', 'many')"
+        ],
+        "fields": [
+          "_1",
+          "_2"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT IIF(total > 10, 'a') FROM orders",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$project": {
+              "_id": 0,
+              "_1": {
+                "$cond": [
+                  {
+                    "$gt": [
+                      "$total",
+                      10
+                    ]
+                  },
+                  "a",
+                  null
+                ]
+              }
+            }
+          }
+        ],
+        "columns": [
+          "IIF(total > 10, 'a')"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT IIF(total > 100, 'big', total > 10, 'mid', 'small') FROM orders",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$project": {
+              "_id": 0,
+              "_1": {
+                "$cond": [
+                  {
+                    "$gt": [
+                      "$total",
+                      100
+                    ]
+                  },
+                  "big",
+                  {
+                    "$cond": [
+                      {
+                        "$gt": [
+                          "$total",
+                          10
+                        ]
+                      },
+                      "mid",
+                      "small"
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        ],
+        "columns": [
+          "IIF(total > 100, 'big', total > 10, 'mid', 'small')"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT SUM(CASE WHEN status = 'paid' THEN 1 ELSE 0 END) FROM orders",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$group": {
+              "_id": null,
+              "_1": {
+                "$sum": {
+                  "$cond": [
+                    {
+                      "$eq": [
+                        "$status",
+                        "paid"
+                      ]
+                    },
+                    1,
+                    0
+                  ]
+                }
+              },
+              "_1n": {
+                "$sum": {
+                  "$cond": [
+                    {
+                      "$gt": [
+                        {
+                          "$cond": [
+                            {
+                              "$eq": [
+                                "$status",
+                                "paid"
+                              ]
+                            },
+                            1,
+                            0
+                          ]
+                        },
+                        null
+                      ]
+                    },
+                    1,
+                    0
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": {
+                "$cond": [
+                  {
+                    "$eq": [
+                      "$_1n",
+                      0
+                    ]
+                  },
+                  null,
+                  "$_1"
+                ]
+              }
+            }
+          }
+        ],
+        "columns": [
+          "SUM(CASE WHEN status = 'paid' THEN 1 ELSE 0 END)"
+        ],
+        "fields": [
+          "_1"
+        ],
+        "emptyRow": [
+          null
+        ]
+      }
+    },
+    {
+      "sql": "SELECT COUNT(CASE WHEN status = 'paid' THEN _id END) FROM orders",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$group": {
+              "_id": null,
+              "_1": {
+                "$sum": {
+                  "$cond": [
+                    {
+                      "$gt": [
+                        {
+                          "$cond": [
+                            {
+                              "$eq": [
+                                "$status",
+                                "paid"
+                              ]
+                            },
+                            "$_id",
+                            null
+                          ]
+                        },
+                        null
+                      ]
+                    },
+                    1,
+                    0
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": 1
+            }
+          }
+        ],
+        "columns": [
+          "COUNT(CASE WHEN status = 'paid' THEN _id END)"
+        ],
+        "fields": [
+          "_1"
+        ],
+        "emptyRow": [
+          0
+        ]
+      }
+    },
+    {
+      "sql": "SELECT CAST(SUM(IIF(status = 'paid', 1, 0)) AS FLOAT) / SUM(IIF(status = 'new', 1, 0)) AS ratio FROM orders",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$group": {
+              "_id": null,
+              "_h1": {
+                "$sum": {
+                  "$cond": [
+                    {
+                      "$eq": [
+                        "$status",
+                        "paid"
+                      ]
+                    },
+                    1,
+                    0
+                  ]
+                }
+              },
+              "_h1n": {
+                "$sum": {
+                  "$cond": [
+                    {
+                      "$gt": [
+                        {
+                          "$cond": [
+                            {
+                              "$eq": [
+                                "$status",
+                                "paid"
+                              ]
+                            },
+                            1,
+                            0
+                          ]
+                        },
+                        null
+                      ]
+                    },
+                    1,
+                    0
+                  ]
+                }
+              },
+              "_h2": {
+                "$sum": {
+                  "$cond": [
+                    {
+                      "$eq": [
+                        "$status",
+                        "new"
+                      ]
+                    },
+                    1,
+                    0
+                  ]
+                }
+              },
+              "_h2n": {
+                "$sum": {
+                  "$cond": [
+                    {
+                      "$gt": [
+                        {
+                          "$cond": [
+                            {
+                              "$eq": [
+                                "$status",
+                                "new"
+                              ]
+                            },
+                            1,
+                            0
+                          ]
+                        },
+                        null
+                      ]
+                    },
+                    1,
+                    0
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": {
+                "$cond": [
+                  {
+                    "$or": [
+                      {
+                        "$eq": [
+                          {
+                            "$cond": [
+                              {
+                                "$eq": [
+                                  "$_h2n",
+                                  0
+                                ]
+                              },
+                              null,
+                              "$_h2"
+                            ]
+                          },
+                          0
+                        ]
+                      },
+                      {
+                        "$lte": [
+                          {
+                            "$cond": [
+                              {
+                                "$eq": [
+                                  "$_h2n",
+                                  0
+                                ]
+                              },
+                              null,
+                              "$_h2"
+                            ]
+                          },
+                          null
+                        ]
+                      }
+                    ]
+                  },
+                  null,
+                  {
+                    "$divide": [
+                      {
+                        "$cond": [
+                          {
+                            "$eq": [
+                              "$_h1n",
+                              0
+                            ]
+                          },
+                          null,
+                          "$_h1"
+                        ]
+                      },
+                      {
+                        "$cond": [
+                          {
+                            "$eq": [
+                              "$_h2n",
+                              0
+                            ]
+                          },
+                          null,
+                          "$_h2"
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        ],
+        "columns": [
+          "ratio"
+        ],
+        "fields": [
+          "_1"
+        ],
+        "emptyRow": [
+          null
+        ]
+      }
+    }
+  ]
+}

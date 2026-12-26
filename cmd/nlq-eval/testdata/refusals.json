@@ -1,0 +1,9 @@
+[
+  {"id": "q35", "error": "subqueries are not supported", "reason": "a scalar subquery divides by SELECT COUNT(*) FROM orders; design section 8.2 refuses subqueries at parse time"},
+  {"id": "q42", "error": "only a join between a table and its child table on <parent>._id = <child>.<parent>_id is supported", "reason": "joins orders to customers; design section 8.9 accepts only a table joined to its child table"},
+  {"id": "q43", "error": "only a join between a table and its child table on <parent>._id = <child>.<parent>_id is supported", "reason": "joins orders to customers; design section 8.9 accepts only a table joined to its child table"},
+  {"id": "q44", "error": "only a join between a table and its child table on <parent>._id = <child>.<parent>_id is supported", "reason": "joins orders to customers; design section 8.9 accepts only a table joined to its child table"},
+  {"id": "q45", "error": "subqueries are not supported", "reason": "NOT IN (SELECT customer_id FROM orders); design section 8.2 refuses subqueries at parse time"},
+  {"id": "q59", "error": "subqueries are not supported", "reason": "counts the groups of a derived table in FROM; design section 8.2 refuses subqueries at parse time"},
+  {"id": "q60", "error": "subqueries are not supported", "reason": "counts the groups of a derived table in FROM; design section 8.2 refuses subqueries at parse time"}
+]

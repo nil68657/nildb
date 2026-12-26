@@ -1,7 +1,16 @@
 //! The data file: page reads through an LRU page cache, coalesced page
-//! writes, syncs, and for tests a record of every page written since the
-//! last sync, which `crash` uses to undo or tear those writes the way a power
-//! loss would.
+//! writes, growth ahead of the high-water mark, syncs, and for tests a record
+//! of every page written since the last sync, which `crash` uses to undo or
+//! tear those writes the way a power loss would.
+//!
+//! Until a sync lets freed pages be reused, every commit puts its pages at
+//! the high-water mark. Written one commit at a time, those writes would
+//! extend the file, and on APFS each such write waits for every
+//! `F_FULLFSYNC` in flight on the volume (`nilengine_api::grow`). So the
+//! pager reserves space ahead of the highest page written, an eighth of the
+//! file at a time (1 MiB to 64 MiB), and writes land inside it. Recovery
+//! reads only up to the meta page's `num_pages`, so the zeros past it are
+//! never read as pages.
 
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
@@ -10,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use nilengine_api::cache::LruCache;
+use nilengine_api::grow::{extend, grow_target};
 use nilengine_api::{CrashMode, Error, IoContext, Result};
 
 use crate::page::{page_txn, validate};
@@ -29,6 +39,9 @@ pub struct Pager {
     page_size: usize,
     cache: LruCache<u64, Vec<u8>>,
     tracker: Option<Mutex<Tracker>>,
+    /// Length of the file: the high-water mark plus the space reserved past
+    /// it.
+    reserved: Mutex<u64>,
 }
 
 impl Pager {
@@ -61,7 +74,22 @@ impl Pager {
                     pre: HashMap::new(),
                 })
             }),
+            reserved: Mutex::new(len),
         })
+    }
+
+    /// Makes the file at least `end` bytes long, growing it by a whole step
+    /// (`grow_target`) when it must grow at all.
+    fn reserve(&self, end: u64) -> Result<()> {
+        let mut len = self.reserved.lock().unwrap();
+        if end <= *len {
+            return Ok(());
+        }
+        let target = grow_target(*len, end, self.page_size as u64);
+        extend(&self.file, *len, target)
+            .ctx(|| format!("grow {} to {target} bytes", self.path.display()))?;
+        *len = target;
+        Ok(())
     }
 
     /// Changes the page size before any page is read; open learns it from
@@ -149,6 +177,13 @@ impl Pager {
                 }
             }
         }
+        let end = cached
+            .iter()
+            .chain(uncached.iter())
+            .map(|(n, _)| (n + 1) * ps)
+            .max()
+            .unwrap_or(0);
+        self.reserve(end)?;
         for list in [&mut cached, &mut uncached] {
             list.sort_unstable_by_key(|(n, _)| *n);
             let mut i = 0;
@@ -284,6 +319,7 @@ impl Pager {
         self.file
             .set_len(keep_end)
             .ctx(|| format!("truncate {}", self.path.display()))?;
+        *self.reserved.lock().unwrap() = keep_end;
         self.cache.remove(&0);
         Ok(())
     }

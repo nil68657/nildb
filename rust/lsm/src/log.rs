@@ -4,12 +4,23 @@
 //! short, zero-length or fails its checksum and treat the rest of the file
 //! as lost: RocksDB's point-in-time recovery, which is what `internal/store`
 //! configures.
+//!
+//! The write-ahead log takes a record per commit. Appended one at a time,
+//! each record would extend the file, and on APFS such a write waits for
+//! every `F_FULLFSYNC` in flight on the volume (`nilengine_api::grow`). So a
+//! write-ahead log reserves space ahead of its records and writes inside it,
+//! and drops the unused space when it is closed. No record has length 0, so
+//! zeros from the first rejected header to the end of the file are space a
+//! writer reserved, and the log ended cleanly there. Losing records to a
+//! crash can only zero the tail of the newest log: a new log takes no record
+//! before the one it replaces is synced.
 
 use std::fs::{File, OpenOptions};
-use std::io::Write;
+use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 
 use nilengine_api::coding::crc32_parts;
+use nilengine_api::grow::{extend, grow_target};
 use nilengine_api::{CrashMode, Error, IoContext, Result};
 
 const HEADER: usize = 8;
@@ -20,10 +31,25 @@ pub struct LogWriter {
     path: PathBuf,
     len: u64,
     synced: u64,
+    /// Whether the log reserves space ahead of its records.
+    reserve: bool,
+    /// Length of the file: `len` plus the space reserved past it.
+    file_len: u64,
 }
 
 impl LogWriter {
+    /// Creates a log that grows one record at a time (the manifest).
     pub fn create(path: &Path) -> Result<LogWriter> {
+        Self::open_new(path, false)
+    }
+
+    /// Creates a log that reserves space ahead of its records (the
+    /// write-ahead log).
+    pub fn create_reserved(path: &Path) -> Result<LogWriter> {
+        Self::open_new(path, true)
+    }
+
+    fn open_new(path: &Path, reserve: bool) -> Result<LogWriter> {
         let file = OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -34,6 +60,8 @@ impl LogWriter {
             path: path.to_path_buf(),
             len: 0,
             synced: 0,
+            reserve,
+            file_len: 0,
         })
     }
 
@@ -54,10 +82,18 @@ impl LogWriter {
         for p in parts {
             buf.extend_from_slice(p);
         }
+        let end = self.len + buf.len() as u64;
+        if self.reserve && end > self.file_len {
+            let target = grow_target(self.file_len, end, 4096);
+            extend(&self.file, self.file_len, target)
+                .ctx(|| format!("grow {} to {target} bytes", self.path.display()))?;
+            self.file_len = target;
+        }
         self.file
-            .write_all(&buf)
+            .write_all_at(&buf, self.len)
             .ctx(|| format!("append to {}", self.path.display()))?;
-        self.len += buf.len() as u64;
+        self.len = end;
+        self.file_len = self.file_len.max(end);
         Ok(())
     }
 
@@ -79,8 +115,9 @@ impl LogWriter {
 
     /// Simulates power loss: bytes written after the last sync are dropped,
     /// or with `PartialUnsynced` a random prefix of them survives and a
-    /// 512-byte sector inside that prefix may be zeroed.
-    pub fn crash(self, mode: CrashMode) -> Result<()> {
+    /// 512-byte sector inside that prefix may be zeroed. Reserved space goes
+    /// with them.
+    pub fn crash(mut self, mode: CrashMode) -> Result<()> {
         let keep = match mode {
             CrashMode::DropUnsynced => self.synced,
             CrashMode::PartialUnsynced { seed } => {
@@ -100,25 +137,50 @@ impl LogWriter {
                     let start = (sector * 512).max(self.synced);
                     let end = ((sector + 1) * 512).min(keep);
                     let zeros = vec![0u8; (end - start) as usize];
-                    std::os::unix::fs::FileExt::write_all_at(&self.file, &zeros, start)
+                    self.file
+                        .write_all_at(&zeros, start)
                         .ctx(|| format!("zero sector of {}", self.path.display()))?;
                 }
                 keep
             }
         };
+        // Drop then finds nothing to trim.
+        self.len = keep;
+        self.file_len = keep;
         self.file
             .set_len(keep)
             .ctx(|| format!("truncate {}", self.path.display()))
     }
 }
 
+impl Drop for LogWriter {
+    /// Drops the reserved space, so a closed log ends at its last record. A
+    /// failure leaves zeros there, which readers take as the end.
+    fn drop(&mut self) {
+        if self.file_len > self.len {
+            let _ = self.file.set_len(self.len);
+        }
+    }
+}
+
 /// How reading a log ended.
 #[derive(Debug, PartialEq, Eq)]
 pub enum LogEnd {
+    /// The file ended after the last record, or only zeros (reserved
+    /// space) followed it.
     Clean,
     /// A short, corrupt or rejected record at this offset; later bytes were
     /// ignored.
     Truncated(u64),
+}
+
+/// How a log whose next record at `pos` is short or zero-length ended.
+fn end_at(data: &[u8], pos: usize) -> LogEnd {
+    if data[pos..].iter().all(|&b| b == 0) {
+        LogEnd::Clean
+    } else {
+        LogEnd::Truncated(pos as u64)
+    }
 }
 
 /// Calls `f` for each intact record of the log at `path`, in order. An error
@@ -129,13 +191,16 @@ pub fn read_records(path: &Path, mut f: impl FnMut(&[u8]) -> Result<()>) -> Resu
     let mut pos = 0usize;
     while pos < data.len() {
         if data.len() - pos < HEADER {
-            return Ok(LogEnd::Truncated(pos as u64));
+            return Ok(end_at(&data, pos));
         }
         let len_bytes: [u8; 4] = data[pos..pos + 4].try_into().unwrap();
         let len = u32::from_le_bytes(len_bytes) as usize;
         let crc = u32::from_le_bytes(data[pos + 4..pos + 8].try_into().unwrap());
         let end = pos + HEADER + len;
-        if len == 0 || len > MAX_RECORD || end > data.len() {
+        if len == 0 {
+            return Ok(end_at(&data, pos));
+        }
+        if len > MAX_RECORD || end > data.len() {
             return Ok(LogEnd::Truncated(pos as u64));
         }
         let payload = &data[pos + HEADER..end];
@@ -182,6 +247,60 @@ mod tests {
         .unwrap();
         assert_eq!(got, vec![b"one".to_vec(), b"two".to_vec()]);
         assert!(matches!(end, LogEnd::Truncated(_)));
+        let _ = std::fs::remove_file(&p);
+    }
+
+    fn count(p: &Path) -> (usize, LogEnd) {
+        let mut n = 0;
+        let end = read_records(p, |_| {
+            n += 1;
+            Ok(())
+        })
+        .unwrap();
+        (n, end)
+    }
+
+    #[test]
+    fn reserved_space_reads_as_a_clean_end_and_goes_on_drop() {
+        let p = tmp("reserved");
+        let mut w = LogWriter::create_reserved(&p).unwrap();
+        for i in 1..=3u8 {
+            w.add_record(&[&[i; 20]]).unwrap();
+        }
+        let len = w.len();
+        assert!(std::fs::metadata(&p).unwrap().len() > len);
+        assert_eq!(count(&p), (3, LogEnd::Clean));
+        drop(w);
+        assert_eq!(std::fs::metadata(&p).unwrap().len(), len);
+        assert_eq!(count(&p), (3, LogEnd::Clean));
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn crash_drops_reserved_space_with_the_unsynced_records() {
+        let p = tmp("reserved-crash");
+        let mut w = LogWriter::create_reserved(&p).unwrap();
+        w.add_record(&[b"one"]).unwrap();
+        w.sync().unwrap();
+        let synced = w.len();
+        w.add_record(&[b"two"]).unwrap();
+        w.crash(CrashMode::DropUnsynced).unwrap();
+        assert_eq!(std::fs::metadata(&p).unwrap().len(), synced);
+        assert_eq!(count(&p), (1, LogEnd::Clean));
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn bytes_after_a_zero_header_are_a_truncation() {
+        let p = tmp("zero-then-data");
+        let mut w = LogWriter::create(&p).unwrap();
+        w.add_record(&[b"one"]).unwrap();
+        let len = w.len();
+        drop(w);
+        let f = OpenOptions::new().write(true).open(&p).unwrap();
+        f.write_all_at(&[0u8; 16], len).unwrap();
+        f.write_all_at(b"x", len + 16).unwrap();
+        assert_eq!(count(&p), (1, LogEnd::Truncated(len)));
         let _ = std::fs::remove_file(&p);
     }
 

@@ -147,6 +147,7 @@ func renameGeneric(c *command.Ctx, args [][]byte, nx bool) resp.Reply {
 	}
 	writeMeta(c, c.DB, dst, se.m, de)
 	c.Txn.Delete(store.CFMeta, layout.MetaKey(nil, c.DB, src))
+	keyHook(c, c.DB, src)
 	if nx {
 		return one
 	}
@@ -163,8 +164,12 @@ func moveKeys(kc *command.KeyCtx, args [][]byte) ([]store.LockKey, any, error) {
 	return keys, nil, nil
 }
 
+// errMoveTimeSeries is MOVE's reply for a TS.* key, whose samples live in
+// the hidden time-series collection of its own database (design A14).
+var errMoveTimeSeries = resp.Err("ERR MOVE is not supported for time series keys")
+
 // cmdMove rewrites the metadata under the target database's key byte; a
-// collection keeps its version and elements.
+// collection keeps its version and elements. A time series is refused.
 func cmdMove(c *command.Ctx, args [][]byte) resp.Reply {
 	key := args[1]
 	db, rep := parseIntRange(args[2], math.MinInt32, math.MaxInt32)
@@ -185,6 +190,9 @@ func cmdMove(c *command.Ctx, args [][]byte) resp.Reply {
 	if !se.live {
 		return zero
 	}
+	if se.m.Type == layout.TTimeSeries {
+		return errMoveTimeSeries
+	}
 	de, err := readEntry(c.Reader(), dst, key, c.NowMS())
 	if err != nil {
 		return storeErr(err)
@@ -194,6 +202,7 @@ func cmdMove(c *command.Ctx, args [][]byte) resp.Reply {
 	}
 	writeMeta(c, dst, key, se.m, de)
 	c.Txn.Delete(store.CFMeta, layout.MetaKey(nil, c.DB, key))
+	keyHook(c, c.DB, key)
 	return one
 }
 
@@ -316,7 +325,8 @@ func touchFlushed(c *command.Ctx, db uint8) {
 // range plus point deletes of the version-map entries of its collections,
 // found by a scan of that range. A collection created by another client
 // between the scan and the drop keeps a version-map entry for a key that
-// no longer exists, which holds its elements until FLUSHALL.
+// no longer exists, which holds its elements until FLUSHALL. Once
+// DeleteRanges returns, the key hook runs with key nil.
 func cmdFlushdb(c *command.Ctx, args [][]byte) resp.Reply {
 	if rep := flushArgs(args); rep != nil {
 		return rep
@@ -338,7 +348,9 @@ func cmdFlushdb(c *command.Ctx, args [][]byte) resp.Reply {
 	if err != nil {
 		return storeErr(err)
 	}
-	if err := c.Store.DeleteRanges([]store.RangeDelete{{CF: store.CFMeta, Lo: lo, Hi: hi}}, vkeys); err != nil {
+	err = c.Store.DeleteRanges([]store.RangeDelete{{CF: store.CFMeta, Lo: lo, Hi: hi}}, vkeys)
+	keyHook(c, c.DB, nil)
+	if err != nil {
 		return storeErr(err)
 	}
 	c.Store.ScheduleCompact(store.CFMeta, lo, hi)
@@ -346,7 +358,8 @@ func cmdFlushdb(c *command.Ctx, args [][]byte) resp.Reply {
 }
 
 // cmdFlushall drops every database and the whole version map with two
-// range tombstones; nothing else lives in meta.
+// range tombstones; nothing else lives in meta. Once DeleteRanges
+// returns, the key hook runs with db allDBs and key nil.
 func cmdFlushall(c *command.Ctx, args [][]byte) resp.Reply {
 	if rep := flushArgs(args); rep != nil {
 		return rep
@@ -359,7 +372,9 @@ func cmdFlushall(c *command.Ctx, args [][]byte) resp.Reply {
 		{CF: store.CFMeta, Lo: []byte{0}, Hi: []byte{layout.NumDBs}},
 		{CF: store.CFMeta, Lo: []byte{layout.VersionMapPrefix}, Hi: []byte{layout.VersionMapPrefix + 1}},
 	}
-	if err := c.Store.DeleteRanges(ranges, nil); err != nil {
+	err := c.Store.DeleteRanges(ranges, nil)
+	keyHook(c, allDBs, nil)
+	if err != nil {
 		return storeErr(err)
 	}
 	for _, r := range ranges {

@@ -77,6 +77,21 @@ func parseScanOpts(args [][]byte, i int, forKeys, forHash bool) (scanOpts, resp.
 	return o, nil
 }
 
+// typeNameEqual compares a SCAN TYPE argument with a type name, ignoring
+// ASCII case on both sides: most names are lowercase ("zset"), but
+// layout.TTimeSeries prints as "TSDB-TYPE".
+func typeNameEqual(b []byte, name string) bool {
+	if len(b) != len(name) {
+		return false
+	}
+	for i := range len(b) {
+		if lower(b[i]) != lower(name[i]) {
+			return false
+		}
+	}
+	return true
+}
+
 // limit is the most entries one call examines: COUNT*10, Redis's cap on
 // dictScan iterations.
 func (o scanOpts) limit() int64 {
@@ -169,7 +184,7 @@ func cmdScan(c *command.Ctx, args [][]byte) resp.Reply {
 		if rawExpired(v, now) || (o.pattern != nil && !globMatch(o.pattern, key, false)) {
 			continue
 		}
-		if o.typeName != nil && !equalFold(o.typeName, layout.Type(v[0]&0x0F).String()) {
+		if o.typeName != nil && !typeNameEqual(o.typeName, layout.Type(v[0]&0x0F).String()) {
 			continue
 		}
 		out = append(out, clone(key))

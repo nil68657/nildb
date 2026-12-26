@@ -1,0 +1,1039 @@
+{
+  "about": "Design section 8.6: WHERE on columns that are not dates becomes a $match on source paths, with SQL's NULL rules; anything else is computed through __w1.",
+  "schema": "shop",
+  "cases": [
+    {
+      "sql": "SELECT name FROM customers WHERE tier = 'pro'",
+      "want": {
+        "kind": "find",
+        "ns": "shop.customers",
+        "filter": {
+          "tier": "pro"
+        },
+        "projection": {
+          "_id": 0,
+          "name": 1
+        },
+        "columns": [
+          "name"
+        ],
+        "fields": [
+          "name"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT name FROM customers WHERE tier = NULL",
+      "want": {
+        "kind": "find",
+        "ns": "shop.customers",
+        "filter": {
+          "$alwaysFalse": 1
+        },
+        "projection": {
+          "_id": 0,
+          "name": 1
+        },
+        "columns": [
+          "name"
+        ],
+        "fields": [
+          "name"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT name FROM customers WHERE tier <> 'pro'",
+      "want": {
+        "kind": "find",
+        "ns": "shop.customers",
+        "filter": {
+          "tier": {
+            "$nin": [
+              "pro",
+              null
+            ]
+          }
+        },
+        "projection": {
+          "_id": 0,
+          "name": 1
+        },
+        "columns": [
+          "name"
+        ],
+        "fields": [
+          "name"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT name FROM customers WHERE tier != 'pro'",
+      "want": {
+        "kind": "find",
+        "ns": "shop.customers",
+        "filter": {
+          "tier": {
+            "$nin": [
+              "pro",
+              null
+            ]
+          }
+        },
+        "projection": {
+          "_id": 0,
+          "name": 1
+        },
+        "columns": [
+          "name"
+        ],
+        "fields": [
+          "name"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT _id FROM orders WHERE total < 10",
+      "want": {
+        "kind": "find",
+        "ns": "shop.orders",
+        "filter": {
+          "total": {
+            "$lt": 10
+          }
+        },
+        "projection": {
+          "_id": 1
+        },
+        "columns": [
+          "_id"
+        ],
+        "fields": [
+          "_id"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT _id FROM orders WHERE total <= 10",
+      "want": {
+        "kind": "find",
+        "ns": "shop.orders",
+        "filter": {
+          "total": {
+            "$lte": 10
+          }
+        },
+        "projection": {
+          "_id": 1
+        },
+        "columns": [
+          "_id"
+        ],
+        "fields": [
+          "_id"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT _id FROM orders WHERE total > 10",
+      "want": {
+        "kind": "find",
+        "ns": "shop.orders",
+        "filter": {
+          "total": {
+            "$gt": 10
+          }
+        },
+        "projection": {
+          "_id": 1
+        },
+        "columns": [
+          "_id"
+        ],
+        "fields": [
+          "_id"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT _id FROM orders WHERE 10 < total",
+      "want": {
+        "kind": "find",
+        "ns": "shop.orders",
+        "filter": {
+          "total": {
+            "$gt": 10
+          }
+        },
+        "projection": {
+          "_id": 1
+        },
+        "columns": [
+          "_id"
+        ],
+        "fields": [
+          "_id"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT _id FROM orders WHERE total >= -5",
+      "want": {
+        "kind": "find",
+        "ns": "shop.orders",
+        "filter": {
+          "total": {
+            "$gte": -5
+          }
+        },
+        "projection": {
+          "_id": 1
+        },
+        "columns": [
+          "_id"
+        ],
+        "fields": [
+          "_id"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT name FROM customers WHERE tier IN ('pro', 'enterprise')",
+      "want": {
+        "kind": "find",
+        "ns": "shop.customers",
+        "filter": {
+          "tier": {
+            "$in": [
+              "pro",
+              "enterprise"
+            ]
+          }
+        },
+        "projection": {
+          "_id": 0,
+          "name": 1
+        },
+        "columns": [
+          "name"
+        ],
+        "fields": [
+          "name"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT name FROM customers WHERE tier NOT IN ('pro', 'enterprise')",
+      "want": {
+        "kind": "find",
+        "ns": "shop.customers",
+        "filter": {
+          "tier": {
+            "$nin": [
+              "pro",
+              "enterprise",
+              null
+            ]
+          }
+        },
+        "projection": {
+          "_id": 0,
+          "name": 1
+        },
+        "columns": [
+          "name"
+        ],
+        "fields": [
+          "name"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT name FROM customers WHERE tier NOT IN ('pro', NULL)",
+      "want": {
+        "kind": "find",
+        "ns": "shop.customers",
+        "filter": {
+          "$alwaysFalse": 1
+        },
+        "projection": {
+          "_id": 0,
+          "name": 1
+        },
+        "columns": [
+          "name"
+        ],
+        "fields": [
+          "name"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT _id FROM orders WHERE total BETWEEN 10 AND 20",
+      "want": {
+        "kind": "find",
+        "ns": "shop.orders",
+        "filter": {
+          "total": {
+            "$gte": 10,
+            "$lte": 20
+          }
+        },
+        "projection": {
+          "_id": 1
+        },
+        "columns": [
+          "_id"
+        ],
+        "fields": [
+          "_id"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT _id FROM orders WHERE total NOT BETWEEN 10 AND 20",
+      "want": {
+        "kind": "find",
+        "ns": "shop.orders",
+        "filter": {
+          "$or": [
+            {
+              "total": {
+                "$lt": 10
+              }
+            },
+            {
+              "total": {
+                "$gt": 20
+              }
+            }
+          ]
+        },
+        "projection": {
+          "_id": 1
+        },
+        "columns": [
+          "_id"
+        ],
+        "fields": [
+          "_id"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT _id FROM orders WHERE total IS NULL",
+      "want": {
+        "kind": "find",
+        "ns": "shop.orders",
+        "filter": {
+          "total": null
+        },
+        "projection": {
+          "_id": 1
+        },
+        "columns": [
+          "_id"
+        ],
+        "fields": [
+          "_id"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT _id FROM orders WHERE total IS NOT NULL",
+      "want": {
+        "kind": "find",
+        "ns": "shop.orders",
+        "filter": {
+          "total": {
+            "$ne": null
+          }
+        },
+        "projection": {
+          "_id": 1
+        },
+        "columns": [
+          "_id"
+        ],
+        "fields": [
+          "_id"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT _id FROM orders WHERE total NOTNULL",
+      "want": {
+        "kind": "find",
+        "ns": "shop.orders",
+        "filter": {
+          "total": {
+            "$ne": null
+          }
+        },
+        "projection": {
+          "_id": 1
+        },
+        "columns": [
+          "_id"
+        ],
+        "fields": [
+          "_id"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT name FROM customers WHERE name LIKE 'abc%'",
+      "want": {
+        "kind": "find",
+        "ns": "shop.customers",
+        "filter": {
+          "name": {
+            "$regex": "^abc.*$",
+            "$options": "is"
+          }
+        },
+        "projection": {
+          "_id": 0,
+          "name": 1
+        },
+        "columns": [
+          "name"
+        ],
+        "fields": [
+          "name"
+        ],
+        "warnings": [
+          "like-no-index"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT name FROM customers WHERE name LIKE 'a_c.%'",
+      "want": {
+        "kind": "find",
+        "ns": "shop.customers",
+        "filter": {
+          "name": {
+            "$regex": "^a.c\\..*$",
+            "$options": "is"
+          }
+        },
+        "projection": {
+          "_id": 0,
+          "name": 1
+        },
+        "columns": [
+          "name"
+        ],
+        "fields": [
+          "name"
+        ],
+        "warnings": [
+          "like-no-index"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT name FROM customers WHERE name LIKE '50!%%' ESCAPE '!'",
+      "want": {
+        "kind": "find",
+        "ns": "shop.customers",
+        "filter": {
+          "name": {
+            "$regex": "^50%.*$",
+            "$options": "is"
+          }
+        },
+        "projection": {
+          "_id": 0,
+          "name": 1
+        },
+        "columns": [
+          "name"
+        ],
+        "fields": [
+          "name"
+        ],
+        "warnings": [
+          "like-no-index"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT name FROM customers WHERE name NOT LIKE 'A%'",
+      "want": {
+        "kind": "find",
+        "ns": "shop.customers",
+        "filter": {
+          "$and": [
+            {
+              "name": {
+                "$ne": null
+              }
+            },
+            {
+              "name": {
+                "$not": {
+                  "$regex": "^A.*$",
+                  "$options": "is"
+                }
+              }
+            }
+          ]
+        },
+        "projection": {
+          "_id": 0,
+          "name": 1
+        },
+        "columns": [
+          "name"
+        ],
+        "fields": [
+          "name"
+        ],
+        "warnings": [
+          "like-no-index"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT name FROM customers WHERE name GLOB 'abc*'",
+      "want": {
+        "kind": "find",
+        "ns": "shop.customers",
+        "filter": {
+          "name": {
+            "$regex": "^abc"
+          }
+        },
+        "projection": {
+          "_id": 0,
+          "name": 1
+        },
+        "columns": [
+          "name"
+        ],
+        "fields": [
+          "name"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT name FROM customers WHERE name GLOB 'A?[a-c]*n'",
+      "want": {
+        "kind": "find",
+        "ns": "shop.customers",
+        "filter": {
+          "name": {
+            "$regex": "^A.[a-c].*n$",
+            "$options": "s"
+          }
+        },
+        "projection": {
+          "_id": 0,
+          "name": 1
+        },
+        "columns": [
+          "name"
+        ],
+        "fields": [
+          "name"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT _id FROM orders WHERE NOT total > 5",
+      "want": {
+        "kind": "find",
+        "ns": "shop.orders",
+        "filter": {
+          "total": {
+            "$lte": 5
+          }
+        },
+        "projection": {
+          "_id": 1
+        },
+        "columns": [
+          "_id"
+        ],
+        "fields": [
+          "_id"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT _id FROM orders WHERE NOT (total > 5 AND status = 'paid')",
+      "want": {
+        "kind": "find",
+        "ns": "shop.orders",
+        "filter": {
+          "$or": [
+            {
+              "total": {
+                "$lte": 5
+              }
+            },
+            {
+              "status": {
+                "$nin": [
+                  "paid",
+                  null
+                ]
+              }
+            }
+          ]
+        },
+        "projection": {
+          "_id": 1
+        },
+        "columns": [
+          "_id"
+        ],
+        "fields": [
+          "_id"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT _id FROM orders WHERE NOT (total > 5 OR status IS NULL)",
+      "want": {
+        "kind": "find",
+        "ns": "shop.orders",
+        "filter": {
+          "total": {
+            "$lte": 5
+          },
+          "status": {
+            "$ne": null
+          }
+        },
+        "projection": {
+          "_id": 1
+        },
+        "columns": [
+          "_id"
+        ],
+        "fields": [
+          "_id"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT _id FROM orders WHERE status = 'paid' OR status = 'new'",
+      "want": {
+        "kind": "find",
+        "ns": "shop.orders",
+        "filter": {
+          "status": {
+            "$in": [
+              "paid",
+              "new"
+            ]
+          }
+        },
+        "projection": {
+          "_id": 1
+        },
+        "columns": [
+          "_id"
+        ],
+        "fields": [
+          "_id"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT _id FROM orders WHERE (status = 'paid' OR city = 'Austin') AND total > 1",
+      "want": {
+        "kind": "find",
+        "ns": "shop.orders",
+        "filter": {
+          "$or": [
+            {
+              "status": "paid"
+            },
+            {
+              "city": "Austin"
+            }
+          ],
+          "total": {
+            "$gt": 1
+          }
+        },
+        "projection": {
+          "_id": 1
+        },
+        "columns": [
+          "_id"
+        ],
+        "fields": [
+          "_id"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT _id FROM orders WHERE total > qty",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$addFields": {
+              "__w1": {
+                "$and": [
+                  {
+                    "$gt": [
+                      "$total",
+                      null
+                    ]
+                  },
+                  {
+                    "$gt": [
+                      "$qty",
+                      null
+                    ]
+                  },
+                  {
+                    "$gt": [
+                      "$total",
+                      "$qty"
+                    ]
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "$match": {
+              "__w1": true
+            }
+          },
+          {
+            "$unset": "__w1"
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": "$_id"
+            }
+          }
+        ],
+        "columns": [
+          "_id"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT _id FROM orders WHERE total * 2 > 50",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$addFields": {
+              "__w1": {
+                "$gt": [
+                  {
+                    "$multiply": [
+                      "$total",
+                      2
+                    ]
+                  },
+                  50
+                ]
+              }
+            }
+          },
+          {
+            "$match": {
+              "__w1": true
+            }
+          },
+          {
+            "$unset": "__w1"
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": "$_id"
+            }
+          }
+        ],
+        "columns": [
+          "_id"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT _id FROM orders WHERE status = 'paid' AND total / qty > 10",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$match": {
+              "status": "paid"
+            }
+          },
+          {
+            "$addFields": {
+              "__w1": {
+                "$gt": [
+                  {
+                    "$cond": [
+                      {
+                        "$or": [
+                          {
+                            "$eq": [
+                              "$qty",
+                              0
+                            ]
+                          },
+                          {
+                            "$lte": [
+                              "$qty",
+                              null
+                            ]
+                          }
+                        ]
+                      },
+                      null,
+                      {
+                        "$divide": [
+                          "$total",
+                          "$qty"
+                        ]
+                      }
+                    ]
+                  },
+                  10
+                ]
+              }
+            }
+          },
+          {
+            "$match": {
+              "__w1": true
+            }
+          },
+          {
+            "$unset": "__w1"
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": "$_id"
+            }
+          }
+        ],
+        "columns": [
+          "_id"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT _id FROM orders WHERE qty = '3'",
+      "want": {
+        "kind": "find",
+        "ns": "shop.orders",
+        "filter": {
+          "qty": 3
+        },
+        "projection": {
+          "_id": 1
+        },
+        "columns": [
+          "_id"
+        ],
+        "fields": [
+          "_id"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT _id FROM orders WHERE qty = 'x'",
+      "want": {
+        "kind": "find",
+        "ns": "shop.orders",
+        "filter": {
+          "$alwaysFalse": 1
+        },
+        "projection": {
+          "_id": 1
+        },
+        "columns": [
+          "_id"
+        ],
+        "fields": [
+          "_id"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT _id FROM orders WHERE status = 5",
+      "want": {
+        "kind": "find",
+        "ns": "shop.orders",
+        "filter": {
+          "status": "5"
+        },
+        "projection": {
+          "_id": 1
+        },
+        "columns": [
+          "_id"
+        ],
+        "fields": [
+          "_id"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT _id FROM orders WHERE 1 = 0",
+      "want": {
+        "kind": "find",
+        "ns": "shop.orders",
+        "filter": {
+          "$alwaysFalse": 1
+        },
+        "projection": {
+          "_id": 1
+        },
+        "columns": [
+          "_id"
+        ],
+        "fields": [
+          "_id"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT _id FROM orders WHERE 1 = 1 AND status = 'paid'",
+      "want": {
+        "kind": "find",
+        "ns": "shop.orders",
+        "filter": {
+          "status": "paid"
+        },
+        "projection": {
+          "_id": 1
+        },
+        "columns": [
+          "_id"
+        ],
+        "fields": [
+          "_id"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT _id FROM orders WHERE total IS 12.25",
+      "want": {
+        "kind": "find",
+        "ns": "shop.orders",
+        "filter": {
+          "total": 12.25
+        },
+        "projection": {
+          "_id": 1
+        },
+        "columns": [
+          "_id"
+        ],
+        "fields": [
+          "_id"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT _id FROM orders WHERE total IS NOT 12.25",
+      "want": {
+        "kind": "find",
+        "ns": "shop.orders",
+        "filter": {
+          "$or": [
+            {
+              "total": null
+            },
+            {
+              "total": {
+                "$nin": [
+                  12.25,
+                  null
+                ]
+              }
+            }
+          ]
+        },
+        "projection": {
+          "_id": 1
+        },
+        "columns": [
+          "_id"
+        ],
+        "fields": [
+          "_id"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT _id FROM orders WHERE qty",
+      "want": {
+        "kind": "find",
+        "ns": "shop.orders",
+        "filter": {
+          "qty": {
+            "$nin": [
+              0,
+              false,
+              null
+            ]
+          }
+        },
+        "projection": {
+          "_id": 1
+        },
+        "columns": [
+          "_id"
+        ],
+        "fields": [
+          "_id"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT _id FROM orders WHERE NOT qty",
+      "want": {
+        "kind": "find",
+        "ns": "shop.orders",
+        "filter": {
+          "qty": {
+            "$in": [
+              0,
+              false
+            ]
+          }
+        },
+        "projection": {
+          "_id": 1
+        },
+        "columns": [
+          "_id"
+        ],
+        "fields": [
+          "_id"
+        ]
+      }
+    }
+  ]
+}

@@ -28,8 +28,30 @@ const maxIntervals = 4096
 // PlanFind plans a find. The filter is compiled here with the geo hooks,
 // so $geoWithin and $geoIntersects work with or without a 2dsphere index
 // and $near needs one. A nil collection plans an empty result, as MongoDB
-// does for a namespace that does not exist.
+// does for a namespace that does not exist. A find whose filter, sort and
+// projection read only fields of the chosen index runs covered
+// (scan_covered.go); otherwise a wide index range may give way to a
+// rowscan (cost.go). A time-series collection reads rows through its
+// time-series plan (ts_plan.go). Field aliases in the filter, sort,
+// projection and hint key resolve first (alias.go), so the plan is the one
+// the same find gets with stored paths, plus Plan.Aliases.
 func (e *Engine) PlanFind(coll *catalog.Collection, f Find, o Options) (*Plan, error) {
+	r := resolverOf(coll)
+	if r != nil {
+		resolveFind(&f, r)
+	}
+	p, err := e.planFind(coll, f, o, false)
+	if err != nil {
+		return nil, err
+	}
+	p.Aliases = r.Used()
+	return p, nil
+}
+
+// planFind is PlanFind after alias resolution; countOnly says the caller
+// only counts the rows, so a covered source needs no field beyond the
+// filter's.
+func (e *Engine) planFind(coll *catalog.Collection, f Find, o Options, countOnly bool) (*Plan, error) {
 	m, err := doc.Compile(f.Filter, geoHooks{near: true})
 	if err != nil {
 		return nil, err
@@ -45,13 +67,17 @@ func (e *Engine) PlanFind(coll *catalog.Collection, f Find, o Options) (*Plan, e
 	if f.Skip < 0 || f.Limit < 0 {
 		return nil, &doc.Error{Code: doc.CodeBadValue, Msg: "skip and limit must be non-negative"}
 	}
+	if coll != nil && coll.TimeSeries() != nil {
+		return e.tsPlanFind(coll, f, o, m, sortSpec, proj)
+	}
 	filter := m
 	if m.MatchAll() {
 		filter = nil
 	}
 	preds := m.IndexablePredicates()
 	var sp *srcPlan
-	switch near := nearPredicate(preds); {
+	near := nearPredicate(preds)
+	switch {
 	case near != nil:
 		if len(sortSpec) > 0 {
 			return nil, errNearSort
@@ -65,12 +91,29 @@ func (e *Engine) PlanFind(coll *catalog.Collection, f Find, o Options) (*Plan, e
 	case coll == nil:
 		sp = emptySource()
 	default:
-		sp, err = e.source(coll, preds, sortSpec, hintSpec{name: f.Hint, key: f.HintKey}, o)
+		sp, err = e.source(coll, preds, sortSpec, false, hintSpec{name: f.Hint, key: f.HintKey}, o)
 	}
 	if err != nil {
 		return nil, err
 	}
+	if near == nil && coll != nil {
+		need := coverNeed{ok: true}
+		for _, s := range sortSpec {
+			need.paths = append(need.paths, s.Field)
+		}
+		if !countOnly {
+			need.outputs, need.ok = inclusionPaths(f.Project)
+		}
+		if cov := e.coveredSource(coll, sp, m, f.Filter, preds, need, o); cov != nil {
+			sp = cov
+		} else {
+			sp = e.costCheck(coll, sp, sortSpec, len(sortSpec) > 0 && sp.sortOK, o)
+		}
+	}
 	p := &Plan{e: e, opts: o, Source: sp.kind, Index: sp.index, Bounds: sp.bounds, EstimatedRows: sp.est}
+	if sp.covered {
+		p.Executor = "covered"
+	}
 	if filter != nil {
 		p.Stages = append(p.Stages, "$match")
 	}
@@ -130,6 +173,19 @@ type srcPlan struct {
 	sortOK bool
 	est    int64
 	open   func(x *Exec, filter *doc.Matcher) Operator
+
+	// What the rewrites of design section 7 need: the candidate an
+	// "index" plan reads (nil for rowscans, geo and empty sources), the
+	// fields rows come sorted by before rev (the candidate's keys, or _id
+	// for a rowscan), the scan direction, the collection count, whether
+	// est came from ApproxSizes, and whether a HINT chose the index.
+	cand    *candidate
+	order   []catalog.Key
+	rev     bool
+	total   int64
+	sized   bool
+	hinted  bool
+	covered bool // the source is an index-only scan
 }
 
 func emptySource() *srcPlan {
@@ -152,10 +208,17 @@ func (h hintSpec) set() bool { return h.name != "" || !emptyDoc(h.key) }
 // field with a ready 2dsphere index beats any btree candidate without an
 // equality field. With no bounded candidate, an index that yields the
 // requested sort order is scanned whole; otherwise the plan is a rowscan.
-func (e *Engine) source(coll *catalog.Collection, preds []doc.Predicate, sort doc.SortSpec, hint hintSpec, o Options) (*srcPlan, error) {
+// An optional sort is an interesting order (a streaming $group's): it
+// ranks candidates the same way but never makes the planner scan an index
+// whole.
+func (e *Engine) source(coll *catalog.Collection, preds []doc.Predicate, sort doc.SortSpec, optional bool, hint hintSpec, o Options) (*srcPlan, error) {
 	byField := predsByField(preds)
 	if hint.set() {
-		return e.hinted(coll, preds, byField, sort, hint, o)
+		sp, err := e.hinted(coll, preds, byField, sort, hint, o)
+		if sp != nil {
+			sp.hinted = true
+		}
+		return sp, err
 	}
 	var best *candidate
 	var bestSort, bestRev bool
@@ -188,7 +251,7 @@ func (e *Engine) source(coll *catalog.Collection, preds []doc.Predicate, sort do
 			return e.rowscan(coll, true, rev, o), nil
 		}
 		for _, ix := range coll.Indexes() {
-			if ix.Kind != catalog.Btree || ix.State != catalog.Ready || ix.Sparse {
+			if optional || ix.Kind != catalog.Btree || ix.State != catalog.Ready || ix.Sparse {
 				continue
 			}
 			c := fullCandidate(ix)
@@ -269,10 +332,14 @@ func keyPatternIs(key bson.Raw, keys []catalog.Key, kind catalog.IndexKind) bool
 
 func (e *Engine) rowscan(coll *catalog.Collection, sortOK, reverse bool, o Options) *srcPlan {
 	id := coll.ID
+	n := e.count(o, coll)
 	return &srcPlan{
 		kind:   "rowscan",
 		sortOK: sortOK,
-		est:    e.count(o, coll),
+		est:    n,
+		order:  idKeys,
+		rev:    reverse,
+		total:  n,
 		open: func(x *Exec, f *doc.Matcher) Operator {
 			return newDocScan(x, id, nil, reverse, f)
 		},
@@ -280,11 +347,13 @@ func (e *Engine) rowscan(coll *catalog.Collection, sortOK, reverse bool, o Optio
 }
 
 func (e *Engine) fromCandidate(coll *catalog.Collection, c *candidate, sortOK, rev bool, o Options) *srcPlan {
-	sp := &srcPlan{kind: "index", index: c.name, bounds: c.bounds, sortOK: sortOK, est: e.estimate(o, coll, c)}
-	id := coll.ID
+	est, total, sized := e.estimate(o, coll, c)
 	if !sortOK {
 		rev = false
 	}
+	sp := &srcPlan{kind: "index", index: c.name, bounds: c.bounds, sortOK: sortOK, est: est,
+		cand: c, order: c.keys, rev: rev, total: total, sized: sized}
+	id := coll.ID
 	switch {
 	case c.empty:
 		sp.open = func(*Exec, *doc.Matcher) Operator { return emptyOp{} }
@@ -317,18 +386,20 @@ func (e *Engine) count(o Options, coll *catalog.Collection) int64 {
 
 // estimate is the count scaled by the share of the index's on-disk bytes
 // the bounds cover, which RocksDB's ApproximateSizes reports; data still in
-// memtables has no size yet, so the estimate falls back to the count.
-func (e *Engine) estimate(o Options, coll *catalog.Collection, c *candidate) int64 {
-	total := e.count(o, coll)
+// memtables has no size yet, so the estimate falls back to the count. It
+// also returns the count, and sized reports an estimate that came from
+// sizes rather than from the count or the number of lookups.
+func (e *Engine) estimate(o Options, coll *catalog.Collection, c *candidate) (est, total int64, sized bool) {
+	total = e.count(o, coll)
 	switch {
 	case c.empty:
-		return 0
+		return 0, total, false
 	case c.ids != nil:
-		return min(int64(len(c.ids)), total)
+		return min(int64(len(c.ids)), total), total, false
 	case c.point:
-		return min(int64(len(c.ranges)), total)
+		return min(int64(len(c.ranges)), total), total, false
 	case c.full:
-		return total
+		return total, total, false
 	}
 	cf, id := store.CFIdx, uint32(0)
 	if c.ix == nil {
@@ -343,17 +414,17 @@ func (e *Engine) estimate(o Options, coll *catalog.Collection, c *candidate) int
 	}
 	sizes, err := e.st.ApproxSizes(cf, ranges)
 	if err != nil || len(sizes) != len(ranges) || sizes[0] == 0 {
-		return total
+		return total, total, false
 	}
 	var sum uint64
 	for _, s := range sizes[1:] {
 		sum += s
 	}
-	est := int64(float64(total) * float64(sum) / float64(sizes[0]))
+	est = int64(float64(total) * float64(sum) / float64(sizes[0]))
 	if total > 0 {
 		est = max(est, 1)
 	}
-	return min(est, total)
+	return min(est, total), total, true
 }
 
 // predsByField groups the predicates btree bounds can use by field.

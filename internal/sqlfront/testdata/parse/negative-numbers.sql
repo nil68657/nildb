@@ -1,0 +1,11 @@
+-- A minus sign is an operator, never part of a literal.
+SELECT -1, - 2.5, -9223372036854775808, -(3) FROM t WHERE a > -5 LIMIT -1
+-- want:
+-- select
+-- result (- 1) text="-1"
+-- result (- real:2.5) text="- 2.5"
+-- result (- real:9223372036854775808=9.223372036854776e+18) text="-9223372036854775808"
+-- result (- (paren 3)) text="-(3)"
+-- from t
+-- where (> a (- 5))
+-- limit (- 1)

@@ -1,0 +1,1220 @@
+{
+  "about": "Design section 8.8: aggregates as $group accumulators with SQL's NULL and empty-input rules, EmptyRow, DISTINCT, HAVING and ORDER BY over $group outputs, and bare columns.",
+  "schema": "shop",
+  "cases": [
+    {
+      "sql": "SELECT COUNT(*) FROM orders",
+      "want": {
+        "kind": "count",
+        "ns": "shop.orders",
+        "filter": {},
+        "columns": [
+          "COUNT(*)"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT COUNT(*) FROM orders WHERE status = 'paid'",
+      "want": {
+        "kind": "count",
+        "ns": "shop.orders",
+        "filter": {
+          "status": "paid"
+        },
+        "columns": [
+          "COUNT(*)"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT COUNT(total), COUNT(DISTINCT status) FROM orders",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$group": {
+              "_id": null,
+              "_1": {
+                "$sum": {
+                  "$cond": [
+                    {
+                      "$gt": [
+                        "$total",
+                        null
+                      ]
+                    },
+                    1,
+                    0
+                  ]
+                }
+              },
+              "_2": {
+                "$addToSet": {
+                  "$cond": [
+                    {
+                      "$gt": [
+                        "$status",
+                        null
+                      ]
+                    },
+                    "$status",
+                    "$$REMOVE"
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": 1,
+              "_2": {
+                "$size": [
+                  "$_2"
+                ]
+              }
+            }
+          }
+        ],
+        "columns": [
+          "COUNT(total)",
+          "COUNT(DISTINCT status)"
+        ],
+        "fields": [
+          "_1",
+          "_2"
+        ],
+        "emptyRow": [
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "sql": "SELECT SUM(total), TOTAL(total), AVG(total), MIN(total), MAX(total) FROM orders",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$group": {
+              "_id": null,
+              "_1": {
+                "$sum": "$total"
+              },
+              "_1n": {
+                "$sum": {
+                  "$cond": [
+                    {
+                      "$gt": [
+                        "$total",
+                        null
+                      ]
+                    },
+                    1,
+                    0
+                  ]
+                }
+              },
+              "_2": {
+                "$sum": "$total"
+              },
+              "_3": {
+                "$avg": "$total"
+              },
+              "_4": {
+                "$min": "$total"
+              },
+              "_5": {
+                "$max": "$total"
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": {
+                "$cond": [
+                  {
+                    "$eq": [
+                      "$_1n",
+                      0
+                    ]
+                  },
+                  null,
+                  "$_1"
+                ]
+              },
+              "_2": {
+                "$multiply": [
+                  "$_2",
+                  1.0
+                ]
+              },
+              "_3": 1,
+              "_4": 1,
+              "_5": 1
+            }
+          }
+        ],
+        "columns": [
+          "SUM(total)",
+          "TOTAL(total)",
+          "AVG(total)",
+          "MIN(total)",
+          "MAX(total)"
+        ],
+        "fields": [
+          "_1",
+          "_2",
+          "_3",
+          "_4",
+          "_5"
+        ],
+        "emptyRow": [
+          null,
+          0,
+          null,
+          null,
+          null
+        ]
+      }
+    },
+    {
+      "sql": "SELECT COUNT(*), SUM(total) FROM orders WHERE 1 = 0",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$match": {
+              "$alwaysFalse": 1
+            }
+          },
+          {
+            "$group": {
+              "_id": null,
+              "_1": {
+                "$sum": 1
+              },
+              "_2": {
+                "$sum": "$total"
+              },
+              "_2n": {
+                "$sum": {
+                  "$cond": [
+                    {
+                      "$gt": [
+                        "$total",
+                        null
+                      ]
+                    },
+                    1,
+                    0
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": 1,
+              "_2": {
+                "$cond": [
+                  {
+                    "$eq": [
+                      "$_2n",
+                      0
+                    ]
+                  },
+                  null,
+                  "$_2"
+                ]
+              }
+            }
+          }
+        ],
+        "columns": [
+          "COUNT(*)",
+          "SUM(total)"
+        ],
+        "fields": [
+          "_1",
+          "_2"
+        ],
+        "emptyRow": [
+          0,
+          null
+        ]
+      }
+    },
+    {
+      "sql": "SELECT COUNT(*), SUM(total) FROM orders WHERE 1 = 0 LIMIT 0",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$match": {
+              "$alwaysFalse": 1
+            }
+          },
+          {
+            "$group": {
+              "_id": null,
+              "_1": {
+                "$sum": 1
+              },
+              "_2": {
+                "$sum": "$total"
+              },
+              "_2n": {
+                "$sum": {
+                  "$cond": [
+                    {
+                      "$gt": [
+                        "$total",
+                        null
+                      ]
+                    },
+                    1,
+                    0
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": 1,
+              "_2": {
+                "$cond": [
+                  {
+                    "$eq": [
+                      "$_2n",
+                      0
+                    ]
+                  },
+                  null,
+                  "$_2"
+                ]
+              }
+            }
+          }
+        ],
+        "columns": [
+          "COUNT(*)",
+          "SUM(total)"
+        ],
+        "fields": [
+          "_1",
+          "_2"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT COUNT(*), SUM(total) FROM orders WHERE 1 = 0 LIMIT 1 OFFSET 1",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$match": {
+              "$alwaysFalse": 1
+            }
+          },
+          {
+            "$group": {
+              "_id": null,
+              "_1": {
+                "$sum": 1
+              },
+              "_2": {
+                "$sum": "$total"
+              },
+              "_2n": {
+                "$sum": {
+                  "$cond": [
+                    {
+                      "$gt": [
+                        "$total",
+                        null
+                      ]
+                    },
+                    1,
+                    0
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": 1,
+              "_2": {
+                "$cond": [
+                  {
+                    "$eq": [
+                      "$_2n",
+                      0
+                    ]
+                  },
+                  null,
+                  "$_2"
+                ]
+              }
+            }
+          },
+          {
+            "$skip": 1
+          },
+          {
+            "$limit": 1
+          }
+        ],
+        "columns": [
+          "COUNT(*)",
+          "SUM(total)"
+        ],
+        "fields": [
+          "_1",
+          "_2"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT COUNT(*) FROM orders LIMIT 0",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$match": {
+              "$alwaysFalse": 1
+            }
+          },
+          {
+            "$group": {
+              "_id": null,
+              "_1": {
+                "$sum": 1
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": 1
+            }
+          }
+        ],
+        "columns": [
+          "COUNT(*)"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT COUNT(*) + 1, COALESCE(SUM(total), 0), TOTAL(qty) * 2 FROM orders",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$group": {
+              "_id": null,
+              "_h1": {
+                "$sum": 1
+              },
+              "_h2": {
+                "$sum": "$total"
+              },
+              "_h2n": {
+                "$sum": {
+                  "$cond": [
+                    {
+                      "$gt": [
+                        "$total",
+                        null
+                      ]
+                    },
+                    1,
+                    0
+                  ]
+                }
+              },
+              "_h3": {
+                "$sum": "$qty"
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": {
+                "$add": [
+                  "$_h1",
+                  1
+                ]
+              },
+              "_2": {
+                "$ifNull": [
+                  {
+                    "$cond": [
+                      {
+                        "$eq": [
+                          "$_h2n",
+                          0
+                        ]
+                      },
+                      null,
+                      "$_h2"
+                    ]
+                  },
+                  0
+                ]
+              },
+              "_3": {
+                "$multiply": [
+                  {
+                    "$multiply": [
+                      "$_h3",
+                      1.0
+                    ]
+                  },
+                  2
+                ]
+              }
+            }
+          }
+        ],
+        "columns": [
+          "COUNT(*) + 1",
+          "COALESCE(SUM(total), 0)",
+          "TOTAL(qty) * 2"
+        ],
+        "fields": [
+          "_1",
+          "_2",
+          "_3"
+        ],
+        "emptyRow": [
+          1,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "sql": "SELECT status, COUNT(*) FROM orders GROUP BY status",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$group": {
+              "_id": {
+                "k1": {
+                  "$ifNull": [
+                    "$status",
+                    null
+                  ]
+                }
+              },
+              "_2": {
+                "$sum": 1
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": "$_id.k1",
+              "_2": 1
+            }
+          }
+        ],
+        "columns": [
+          "status",
+          "COUNT(*)"
+        ],
+        "fields": [
+          "_1",
+          "_2"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT status, COUNT(*) AS n FROM orders GROUP BY status HAVING n > 10 ORDER BY n DESC",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$group": {
+              "_id": {
+                "k1": {
+                  "$ifNull": [
+                    "$status",
+                    null
+                  ]
+                }
+              },
+              "_2": {
+                "$sum": 1
+              }
+            }
+          },
+          {
+            "$match": {
+              "_2": {
+                "$gt": 10
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": "$_id.k1",
+              "_2": 1
+            }
+          },
+          {
+            "$sort": {
+              "_2": -1
+            }
+          }
+        ],
+        "columns": [
+          "status",
+          "n"
+        ],
+        "fields": [
+          "_1",
+          "_2"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT status, SUM(total) AS s FROM orders GROUP BY status HAVING s > 100",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$group": {
+              "_id": {
+                "k1": {
+                  "$ifNull": [
+                    "$status",
+                    null
+                  ]
+                }
+              },
+              "_2": {
+                "$sum": "$total"
+              },
+              "_2n": {
+                "$sum": {
+                  "$cond": [
+                    {
+                      "$gt": [
+                        "$total",
+                        null
+                      ]
+                    },
+                    1,
+                    0
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "$addFields": {
+              "__w1": {
+                "$gt": [
+                  {
+                    "$cond": [
+                      {
+                        "$eq": [
+                          "$_2n",
+                          0
+                        ]
+                      },
+                      null,
+                      "$_2"
+                    ]
+                  },
+                  100
+                ]
+              }
+            }
+          },
+          {
+            "$match": {
+              "__w1": true
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": "$_id.k1",
+              "_2": {
+                "$cond": [
+                  {
+                    "$eq": [
+                      "$_2n",
+                      0
+                    ]
+                  },
+                  null,
+                  "$_2"
+                ]
+              }
+            }
+          }
+        ],
+        "columns": [
+          "status",
+          "s"
+        ],
+        "fields": [
+          "_1",
+          "_2"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT city FROM orders GROUP BY city ORDER BY COUNT(*) DESC LIMIT 1",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$group": {
+              "_id": {
+                "k1": {
+                  "$ifNull": [
+                    "$city",
+                    null
+                  ]
+                }
+              },
+              "_h1": {
+                "$sum": 1
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": "$_id.k1",
+              "__s1": "$_h1"
+            }
+          },
+          {
+            "$sort": {
+              "__s1": -1
+            }
+          },
+          {
+            "$limit": 1
+          },
+          {
+            "$project": {
+              "_1": 1
+            }
+          }
+        ],
+        "columns": [
+          "city"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT city, status, COUNT(*) FROM orders GROUP BY 1, 2 ORDER BY 3 DESC, 1",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$group": {
+              "_id": {
+                "k1": {
+                  "$ifNull": [
+                    "$city",
+                    null
+                  ]
+                },
+                "k2": {
+                  "$ifNull": [
+                    "$status",
+                    null
+                  ]
+                }
+              },
+              "_3": {
+                "$sum": 1
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": "$_id.k1",
+              "_2": "$_id.k2",
+              "_3": 1
+            }
+          },
+          {
+            "$sort": {
+              "_3": -1,
+              "_1": 1
+            }
+          }
+        ],
+        "columns": [
+          "city",
+          "status",
+          "COUNT(*)"
+        ],
+        "fields": [
+          "_1",
+          "_2",
+          "_3"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT city, MAX(total), status FROM orders GROUP BY city",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$sort": {
+              "total": -1
+            }
+          },
+          {
+            "$group": {
+              "_id": {
+                "k1": {
+                  "$ifNull": [
+                    "$city",
+                    null
+                  ]
+                }
+              },
+              "_2": {
+                "$max": "$total"
+              },
+              "_b1": {
+                "$first": "$status"
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": "$_id.k1",
+              "_2": 1,
+              "_3": "$_b1"
+            }
+          }
+        ],
+        "columns": [
+          "city",
+          "MAX(total)",
+          "status"
+        ],
+        "fields": [
+          "_1",
+          "_2",
+          "_3"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT city, MIN(total), status FROM orders GROUP BY city",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$addFields": {
+              "__mnull": {
+                "$cond": [
+                  {
+                    "$gt": [
+                      "$total",
+                      null
+                    ]
+                  },
+                  0,
+                  1
+                ]
+              },
+              "__m": "$total"
+            }
+          },
+          {
+            "$sort": {
+              "__mnull": 1,
+              "__m": 1
+            }
+          },
+          {
+            "$group": {
+              "_id": {
+                "k1": {
+                  "$ifNull": [
+                    "$city",
+                    null
+                  ]
+                }
+              },
+              "_2": {
+                "$min": "$total"
+              },
+              "_b1": {
+                "$first": "$status"
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": "$_id.k1",
+              "_2": 1,
+              "_3": "$_b1"
+            }
+          }
+        ],
+        "columns": [
+          "city",
+          "MIN(total)",
+          "status"
+        ],
+        "fields": [
+          "_1",
+          "_2",
+          "_3"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT city, COUNT(*), status FROM orders GROUP BY city",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$group": {
+              "_id": {
+                "k1": {
+                  "$ifNull": [
+                    "$city",
+                    null
+                  ]
+                }
+              },
+              "_2": {
+                "$sum": 1
+              },
+              "_b1": {
+                "$first": "$status"
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": "$_id.k1",
+              "_2": 1,
+              "_3": "$_b1"
+            }
+          }
+        ],
+        "columns": [
+          "city",
+          "COUNT(*)",
+          "status"
+        ],
+        "fields": [
+          "_1",
+          "_2",
+          "_3"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT DISTINCT city FROM orders",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$group": {
+              "_id": {
+                "k1": {
+                  "$ifNull": [
+                    "$city",
+                    null
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": "$_id.k1"
+            }
+          }
+        ],
+        "columns": [
+          "city"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT DISTINCT city, status FROM orders ORDER BY city LIMIT 5",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$group": {
+              "_id": {
+                "k1": {
+                  "$ifNull": [
+                    "$city",
+                    null
+                  ]
+                },
+                "k2": {
+                  "$ifNull": [
+                    "$status",
+                    null
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": "$_id.k1",
+              "_2": "$_id.k2"
+            }
+          },
+          {
+            "$sort": {
+              "_1": 1
+            }
+          },
+          {
+            "$limit": 5
+          }
+        ],
+        "columns": [
+          "city",
+          "status"
+        ],
+        "fields": [
+          "_1",
+          "_2"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT DISTINCT COUNT(*) FROM orders GROUP BY city",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$group": {
+              "_id": {
+                "k1": {
+                  "$ifNull": [
+                    "$city",
+                    null
+                  ]
+                }
+              },
+              "_1": {
+                "$sum": 1
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": 1
+            }
+          },
+          {
+            "$group": {
+              "_id": {
+                "k1": {
+                  "$ifNull": [
+                    "$_1",
+                    null
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": "$_id.k1"
+            }
+          }
+        ],
+        "columns": [
+          "COUNT(*)"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT COUNT(DISTINCT customer_id) FROM orders WHERE status = 'paid'",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$match": {
+              "status": "paid"
+            }
+          },
+          {
+            "$group": {
+              "_id": null,
+              "_1": {
+                "$addToSet": {
+                  "$cond": [
+                    {
+                      "$gt": [
+                        "$customer_id",
+                        null
+                      ]
+                    },
+                    "$customer_id",
+                    "$$REMOVE"
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": {
+                "$size": [
+                  "$_1"
+                ]
+              }
+            }
+          }
+        ],
+        "columns": [
+          "COUNT(DISTINCT customer_id)"
+        ],
+        "fields": [
+          "_1"
+        ],
+        "emptyRow": [
+          0
+        ]
+      }
+    },
+    {
+      "sql": "SELECT city, COUNT(*) FROM orders GROUP BY city ORDER BY 2 DESC NULLS FIRST",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$group": {
+              "_id": {
+                "k1": {
+                  "$ifNull": [
+                    "$city",
+                    null
+                  ]
+                }
+              },
+              "_2": {
+                "$sum": 1
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": "$_id.k1",
+              "_2": 1,
+              "__s1": {
+                "$cond": [
+                  {
+                    "$gt": [
+                      "$_2",
+                      null
+                    ]
+                  },
+                  1,
+                  0
+                ]
+              }
+            }
+          },
+          {
+            "$sort": {
+              "__s1": 1,
+              "_2": -1
+            }
+          },
+          {
+            "$project": {
+              "_1": 1,
+              "_2": 1
+            }
+          }
+        ],
+        "columns": [
+          "city",
+          "COUNT(*)"
+        ],
+        "fields": [
+          "_1",
+          "_2"
+        ]
+      }
+    }
+  ]
+}

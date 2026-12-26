@@ -93,6 +93,16 @@ func parseFind(args [][]byte) (*findArgs, resp.Reply) {
 	return a, nil
 }
 
+// readOptions are the query options of a DOC.* read: options plus the
+// command's clock reading as $$NOW and as the time a TTL collection's
+// clamp is taken at (design 5.10), so the server clock (and NIL.DEBUG
+// CLOCK-ADVANCE) decides what a TTL hides.
+func readOptions(c *command.Ctx, r store.Reader, maxMem int64) query.Options {
+	o := options(c, r, maxMem)
+	o.Now = c.Now
+	return o
+}
+
 func (h *handlers) find(c *command.Ctx, args [][]byte) resp.Reply {
 	a, rep := parseFind(args)
 	if rep != nil {
@@ -103,7 +113,7 @@ func (h *handlers) find(c *command.Ctx, args [][]byte) resp.Reply {
 		return rep
 	}
 	coll, _ := h.cat.Resolve(a.ns)
-	plan, err := h.q.PlanFind(coll, a.f, options(c, r, 0))
+	plan, err := h.q.PlanFind(coll, a.f, readOptions(c, r, 0))
 	if err != nil {
 		return errReply(err)
 	}
@@ -161,7 +171,7 @@ func (h *handlers) findOne(c *command.Ctx, args [][]byte) resp.Reply {
 	}
 	a.f.Limit = 1
 	coll, _ := h.cat.Resolve(a.ns)
-	plan, err := h.q.PlanFind(coll, a.f, options(c, r, 0))
+	plan, err := h.q.PlanFind(coll, a.f, readOptions(c, r, 0))
 	if err != nil {
 		return errReply(err)
 	}
@@ -183,11 +193,15 @@ func (h *handlers) findOne(c *command.Ctx, args [][]byte) resp.Reply {
 	return docReply(docs[0], a.raw)
 }
 
-// get is DOC.GET ns id, one point read by _id.
+// get is DOC.GET ns id, one point read by _id. Measurements of a
+// time-series collection have no _id index (decision A17).
 func (h *handlers) get(c *command.Ctx, args [][]byte) resp.Reply {
 	coll, ok := h.cat.Resolve(string(args[1]))
 	if !ok {
 		return resp.Null()
+	}
+	if coll.TimeSeries() != nil {
+		return resp.Err("ERR DOC.GET is not supported on time-series collection " + coll.NS + ": measurements have no _id index")
 	}
 	d, ok, err := h.ds.Get(c.Reader(), coll, parseID(args[2]))
 	switch {
@@ -213,7 +227,7 @@ func (h *handlers) count(c *command.Ctx, args [][]byte) resp.Reply {
 		}
 	}
 	coll, _ := h.cat.Resolve(string(args[1]))
-	n, err := h.q.Count(coll, filter, options(c, c.Reader(), 0))
+	n, err := h.q.Count(coll, filter, readOptions(c, c.Reader(), 0))
 	if err != nil {
 		return errReply(err)
 	}
@@ -234,7 +248,7 @@ func (h *handlers) distinct(c *command.Ctx, args [][]byte) resp.Reply {
 		}
 	}
 	coll, _ := h.cat.Resolve(string(args[1]))
-	vals, err := h.q.Distinct(coll, string(args[2]), filter, options(c, c.Reader(), 0))
+	vals, err := h.q.Distinct(coll, string(args[2]), filter, readOptions(c, c.Reader(), 0))
 	if err != nil {
 		return errReply(err)
 	}
@@ -299,7 +313,7 @@ func (h *handlers) aggregate(c *command.Ctx, args [][]byte) resp.Reply {
 	}
 	ns := string(args[1])
 	coll, _ := h.cat.Resolve(ns)
-	plan, err := h.q.PlanPipeline(coll, pipeline, options(c, c.Reader(), maxMem))
+	plan, err := h.q.PlanPipeline(coll, pipeline, readOptions(c, c.Reader(), maxMem))
 	if err != nil {
 		return errReply(err)
 	}

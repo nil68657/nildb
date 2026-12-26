@@ -1,0 +1,2346 @@
+{
+  "about": "The 60 gold queries of cmd/nlq-eval/questions.jsonl. Four use a subquery (section 8.2) and three join orders to customers (section 8.9), which the design refuses.",
+  "schema": "shop",
+  "cases": [
+    {
+      "sql": "SELECT COUNT(*) FROM customers",
+      "want": {
+        "kind": "count",
+        "ns": "shop.customers",
+        "filter": {},
+        "columns": [
+          "COUNT(*)"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT COUNT(*) FROM customers WHERE tier = 'pro'",
+      "want": {
+        "kind": "count",
+        "ns": "shop.customers",
+        "filter": {
+          "tier": "pro"
+        },
+        "columns": [
+          "COUNT(*)"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT COUNT(*) FROM customers WHERE address_city = 'Berlin'",
+      "want": {
+        "kind": "count",
+        "ns": "shop.customers",
+        "filter": {
+          "address.city": "Berlin"
+        },
+        "columns": [
+          "COUNT(*)"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT DISTINCT address_country FROM customers",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.customers",
+        "pipeline": [
+          {
+            "$group": {
+              "_id": {
+                "k1": {
+                  "$ifNull": [
+                    "$address.country",
+                    null
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": "$_id.k1"
+            }
+          }
+        ],
+        "columns": [
+          "address_country"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT address_country, COUNT(*) FROM customers GROUP BY address_country",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.customers",
+        "pipeline": [
+          {
+            "$group": {
+              "_id": {
+                "k1": {
+                  "$ifNull": [
+                    "$address.country",
+                    null
+                  ]
+                }
+              },
+              "_2": {
+                "$sum": 1
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": "$_id.k1",
+              "_2": 1
+            }
+          }
+        ],
+        "columns": [
+          "address_country",
+          "COUNT(*)"
+        ],
+        "fields": [
+          "_1",
+          "_2"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT address_city FROM customers GROUP BY address_city ORDER BY COUNT(*) DESC LIMIT 1",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.customers",
+        "pipeline": [
+          {
+            "$group": {
+              "_id": {
+                "k1": {
+                  "$ifNull": [
+                    "$address.city",
+                    null
+                  ]
+                }
+              },
+              "_h1": {
+                "$sum": 1
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": "$_id.k1",
+              "__s1": "$_h1"
+            }
+          },
+          {
+            "$sort": {
+              "__s1": -1
+            }
+          },
+          {
+            "$limit": 1
+          },
+          {
+            "$project": {
+              "_1": 1
+            }
+          }
+        ],
+        "columns": [
+          "address_city"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT COUNT(*) FROM customers WHERE tier = 'enterprise' AND address_country = 'Canada'",
+      "want": {
+        "kind": "count",
+        "ns": "shop.customers",
+        "filter": {
+          "tier": "enterprise",
+          "address.country": "Canada"
+        },
+        "columns": [
+          "COUNT(*)"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT COUNT(*) FROM customers WHERE strftime('%Y', signup) = '2025'",
+      "want": {
+        "kind": "count",
+        "ns": "shop.customers",
+        "filter": {
+          "signup": {
+            "$gte": {
+              "$date": "2025-01-01T00:00:00Z"
+            },
+            "$lt": {
+              "$date": "2026-01-01T00:00:00Z"
+            }
+          }
+        },
+        "columns": [
+          "COUNT(*)"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT strftime('%Y', signup), COUNT(*) FROM customers GROUP BY strftime('%Y', signup)",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.customers",
+        "pipeline": [
+          {
+            "$group": {
+              "_id": {
+                "k1": {
+                  "$dateTrunc": {
+                    "date": "$signup",
+                    "unit": "year"
+                  }
+                }
+              },
+              "_2": {
+                "$sum": 1
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": {
+                "$strftime": {
+                  "format": "%Y",
+                  "date": "$_id.k1"
+                }
+              },
+              "_2": 1
+            }
+          }
+        ],
+        "columns": [
+          "strftime('%Y', signup)",
+          "COUNT(*)"
+        ],
+        "fields": [
+          "_1",
+          "_2"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT name FROM customers ORDER BY signup DESC LIMIT 5",
+      "want": {
+        "kind": "find",
+        "ns": "shop.customers",
+        "filter": {},
+        "projection": {
+          "_id": 0,
+          "name": 1
+        },
+        "sort": {
+          "signup": -1
+        },
+        "limit": 5,
+        "columns": [
+          "name"
+        ],
+        "fields": [
+          "name"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT tier, COUNT(*) FROM customers GROUP BY tier",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.customers",
+        "pipeline": [
+          {
+            "$group": {
+              "_id": {
+                "k1": {
+                  "$ifNull": [
+                    "$tier",
+                    null
+                  ]
+                }
+              },
+              "_2": {
+                "$sum": 1
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": "$_id.k1",
+              "_2": 1
+            }
+          }
+        ],
+        "columns": [
+          "tier",
+          "COUNT(*)"
+        ],
+        "fields": [
+          "_1",
+          "_2"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT CAST(SUM(tier = 'free') AS REAL) / COUNT(*) FROM customers",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.customers",
+        "pipeline": [
+          {
+            "$group": {
+              "_id": null,
+              "_h1": {
+                "$sum": {
+                  "$cond": [
+                    {
+                      "$eq": [
+                        "$tier",
+                        "free"
+                      ]
+                    },
+                    1,
+                    {
+                      "$cond": [
+                        {
+                          "$and": [
+                            {
+                              "$gt": [
+                                "$tier",
+                                null
+                              ]
+                            },
+                            {
+                              "$ne": [
+                                "$tier",
+                                "free"
+                              ]
+                            }
+                          ]
+                        },
+                        0,
+                        null
+                      ]
+                    }
+                  ]
+                }
+              },
+              "_h1n": {
+                "$sum": {
+                  "$cond": [
+                    {
+                      "$gt": [
+                        {
+                          "$cond": [
+                            {
+                              "$eq": [
+                                "$tier",
+                                "free"
+                              ]
+                            },
+                            1,
+                            {
+                              "$cond": [
+                                {
+                                  "$and": [
+                                    {
+                                      "$gt": [
+                                        "$tier",
+                                        null
+                                      ]
+                                    },
+                                    {
+                                      "$ne": [
+                                        "$tier",
+                                        "free"
+                                      ]
+                                    }
+                                  ]
+                                },
+                                0,
+                                null
+                              ]
+                            }
+                          ]
+                        },
+                        null
+                      ]
+                    },
+                    1,
+                    0
+                  ]
+                }
+              },
+              "_h2": {
+                "$sum": 1
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": {
+                "$cond": [
+                  {
+                    "$or": [
+                      {
+                        "$eq": [
+                          "$_h2",
+                          0
+                        ]
+                      },
+                      {
+                        "$lte": [
+                          "$_h2",
+                          null
+                        ]
+                      }
+                    ]
+                  },
+                  null,
+                  {
+                    "$divide": [
+                      {
+                        "$cond": [
+                          {
+                            "$eq": [
+                              "$_h1n",
+                              0
+                            ]
+                          },
+                          null,
+                          "$_h1"
+                        ]
+                      },
+                      "$_h2"
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        ],
+        "columns": [
+          "CAST(SUM(tier = 'free') AS REAL) / COUNT(*)"
+        ],
+        "fields": [
+          "_1"
+        ],
+        "emptyRow": [
+          null
+        ]
+      }
+    },
+    {
+      "sql": "SELECT MIN(signup) FROM customers",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.customers",
+        "pipeline": [
+          {
+            "$group": {
+              "_id": null,
+              "_1": {
+                "$min": "$signup"
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": 1
+            }
+          }
+        ],
+        "columns": [
+          "MIN(signup)"
+        ],
+        "fields": [
+          "_1"
+        ],
+        "emptyRow": [
+          null
+        ]
+      }
+    },
+    {
+      "sql": "SELECT COUNT(*) FROM customers WHERE address_country = 'UK' AND tier IN ('pro', 'enterprise')",
+      "want": {
+        "kind": "count",
+        "ns": "shop.customers",
+        "filter": {
+          "address.country": "UK",
+          "tier": {
+            "$in": [
+              "pro",
+              "enterprise"
+            ]
+          }
+        },
+        "columns": [
+          "COUNT(*)"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT name FROM customers WHERE tier = 'enterprise' AND address_city = 'Paris'",
+      "want": {
+        "kind": "find",
+        "ns": "shop.customers",
+        "filter": {
+          "tier": "enterprise",
+          "address.city": "Paris"
+        },
+        "projection": {
+          "_id": 0,
+          "name": 1
+        },
+        "columns": [
+          "name"
+        ],
+        "fields": [
+          "name"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT COUNT(*) FROM orders",
+      "want": {
+        "kind": "count",
+        "ns": "shop.orders",
+        "filter": {},
+        "columns": [
+          "COUNT(*)"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT COUNT(*) FROM orders WHERE status = 'refunded'",
+      "want": {
+        "kind": "count",
+        "ns": "shop.orders",
+        "filter": {
+          "status": "refunded"
+        },
+        "columns": [
+          "COUNT(*)"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT SUM(total) FROM orders WHERE status = 'shipped'",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$match": {
+              "status": "shipped"
+            }
+          },
+          {
+            "$group": {
+              "_id": null,
+              "_1": {
+                "$sum": "$total"
+              },
+              "_1n": {
+                "$sum": {
+                  "$cond": [
+                    {
+                      "$gt": [
+                        "$total",
+                        null
+                      ]
+                    },
+                    1,
+                    0
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": {
+                "$cond": [
+                  {
+                    "$eq": [
+                      "$_1n",
+                      0
+                    ]
+                  },
+                  null,
+                  "$_1"
+                ]
+              }
+            }
+          }
+        ],
+        "columns": [
+          "SUM(total)"
+        ],
+        "fields": [
+          "_1"
+        ],
+        "emptyRow": [
+          null
+        ]
+      }
+    },
+    {
+      "sql": "SELECT AVG(total) FROM orders",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$group": {
+              "_id": null,
+              "_1": {
+                "$avg": "$total"
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": 1
+            }
+          }
+        ],
+        "columns": [
+          "AVG(total)"
+        ],
+        "fields": [
+          "_1"
+        ],
+        "emptyRow": [
+          null
+        ]
+      }
+    },
+    {
+      "sql": "SELECT MAX(total) FROM orders",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$group": {
+              "_id": null,
+              "_1": {
+                "$max": "$total"
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": 1
+            }
+          }
+        ],
+        "columns": [
+          "MAX(total)"
+        ],
+        "fields": [
+          "_1"
+        ],
+        "emptyRow": [
+          null
+        ]
+      }
+    },
+    {
+      "sql": "SELECT status, COUNT(*) FROM orders GROUP BY status",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$group": {
+              "_id": {
+                "k1": {
+                  "$ifNull": [
+                    "$status",
+                    null
+                  ]
+                }
+              },
+              "_2": {
+                "$sum": 1
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": "$_id.k1",
+              "_2": 1
+            }
+          }
+        ],
+        "columns": [
+          "status",
+          "COUNT(*)"
+        ],
+        "fields": [
+          "_1",
+          "_2"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT city, SUM(total) FROM orders GROUP BY city ORDER BY SUM(total) DESC",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$group": {
+              "_id": {
+                "k1": {
+                  "$ifNull": [
+                    "$city",
+                    null
+                  ]
+                }
+              },
+              "_2": {
+                "$sum": "$total"
+              },
+              "_2n": {
+                "$sum": {
+                  "$cond": [
+                    {
+                      "$gt": [
+                        "$total",
+                        null
+                      ]
+                    },
+                    1,
+                    0
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": "$_id.k1",
+              "_2": {
+                "$cond": [
+                  {
+                    "$eq": [
+                      "$_2n",
+                      0
+                    ]
+                  },
+                  null,
+                  "$_2"
+                ]
+              }
+            }
+          },
+          {
+            "$sort": {
+              "_2": -1
+            }
+          }
+        ],
+        "columns": [
+          "city",
+          "SUM(total)"
+        ],
+        "fields": [
+          "_1",
+          "_2"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT city FROM orders GROUP BY city ORDER BY AVG(total) DESC LIMIT 3",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$group": {
+              "_id": {
+                "k1": {
+                  "$ifNull": [
+                    "$city",
+                    null
+                  ]
+                }
+              },
+              "_h1": {
+                "$avg": "$total"
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": "$_id.k1",
+              "__s1": "$_h1"
+            }
+          },
+          {
+            "$sort": {
+              "__s1": -1
+            }
+          },
+          {
+            "$limit": 3
+          },
+          {
+            "$project": {
+              "_1": 1
+            }
+          }
+        ],
+        "columns": [
+          "city"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT COUNT(*) FROM orders WHERE strftime('%Y', created) = '2026'",
+      "want": {
+        "kind": "count",
+        "ns": "shop.orders",
+        "filter": {
+          "created": {
+            "$gte": {
+              "$date": "2026-01-01T00:00:00Z"
+            },
+            "$lt": {
+              "$date": "2027-01-01T00:00:00Z"
+            }
+          }
+        },
+        "columns": [
+          "COUNT(*)"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT strftime('%m', created), COUNT(*) FROM orders WHERE strftime('%Y', created) = '2025' GROUP BY strftime('%m', created)",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$match": {
+              "created": {
+                "$gte": {
+                  "$date": "2025-01-01T00:00:00Z"
+                },
+                "$lt": {
+                  "$date": "2026-01-01T00:00:00Z"
+                }
+              }
+            }
+          },
+          {
+            "$group": {
+              "_id": {
+                "k1": {
+                  "$strftime": {
+                    "format": "%m",
+                    "date": "$created"
+                  }
+                }
+              },
+              "_2": {
+                "$sum": 1
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": "$_id.k1",
+              "_2": 1
+            }
+          }
+        ],
+        "columns": [
+          "strftime('%m', created)",
+          "COUNT(*)"
+        ],
+        "fields": [
+          "_1",
+          "_2"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT SUM(total) FROM orders WHERE created >= '2026-03-01' AND created < '2026-04-01'",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$match": {
+              "created": {
+                "$gte": {
+                  "$date": "2026-03-01T00:00:00Z"
+                },
+                "$lt": {
+                  "$date": "2026-04-01T00:00:00Z"
+                }
+              }
+            }
+          },
+          {
+            "$group": {
+              "_id": null,
+              "_1": {
+                "$sum": "$total"
+              },
+              "_1n": {
+                "$sum": {
+                  "$cond": [
+                    {
+                      "$gt": [
+                        "$total",
+                        null
+                      ]
+                    },
+                    1,
+                    0
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": {
+                "$cond": [
+                  {
+                    "$eq": [
+                      "$_1n",
+                      0
+                    ]
+                  },
+                  null,
+                  "$_1"
+                ]
+              }
+            }
+          }
+        ],
+        "columns": [
+          "SUM(total)"
+        ],
+        "fields": [
+          "_1"
+        ],
+        "emptyRow": [
+          null
+        ],
+        "warnings": [
+          "date-text-compare",
+          "date-text-compare"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT total FROM orders ORDER BY total DESC LIMIT 5",
+      "want": {
+        "kind": "find",
+        "ns": "shop.orders",
+        "filter": {},
+        "projection": {
+          "_id": 0,
+          "total": 1
+        },
+        "sort": {
+          "total": -1
+        },
+        "limit": 5,
+        "columns": [
+          "total"
+        ],
+        "fields": [
+          "total"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT COUNT(*) FROM orders WHERE total > 500",
+      "want": {
+        "kind": "count",
+        "ns": "shop.orders",
+        "filter": {
+          "total": {
+            "$gt": 500
+          }
+        },
+        "columns": [
+          "COUNT(*)"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT COUNT(*) FROM orders WHERE status = 'shipped' AND city = 'Toronto'",
+      "want": {
+        "kind": "count",
+        "ns": "shop.orders",
+        "filter": {
+          "status": "shipped",
+          "city": "Toronto"
+        },
+        "columns": [
+          "COUNT(*)"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT AVG(total) FROM orders WHERE status = 'refunded' AND city IN ('Berlin', 'Munich')",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$match": {
+              "status": "refunded",
+              "city": {
+                "$in": [
+                  "Berlin",
+                  "Munich"
+                ]
+              }
+            }
+          },
+          {
+            "$group": {
+              "_id": null,
+              "_1": {
+                "$avg": "$total"
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": 1
+            }
+          }
+        ],
+        "columns": [
+          "AVG(total)"
+        ],
+        "fields": [
+          "_1"
+        ],
+        "emptyRow": [
+          null
+        ]
+      }
+    },
+    {
+      "sql": "SELECT COUNT(*) FROM orders WHERE customer_id = 42",
+      "want": {
+        "kind": "count",
+        "ns": "shop.orders",
+        "filter": {
+          "customer_id": 42
+        },
+        "columns": [
+          "COUNT(*)"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT SUM(qty) FROM orders_items",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$match": {
+              "items": {
+                "$type": "array"
+              }
+            }
+          },
+          {
+            "$unwind": "$items"
+          },
+          {
+            "$match": {
+              "items": {
+                "$type": "object"
+              }
+            }
+          },
+          {
+            "$group": {
+              "_id": null,
+              "_1": {
+                "$sum": "$items.qty"
+              },
+              "_1n": {
+                "$sum": {
+                  "$cond": [
+                    {
+                      "$gt": [
+                        "$items.qty",
+                        null
+                      ]
+                    },
+                    1,
+                    0
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": {
+                "$cond": [
+                  {
+                    "$eq": [
+                      "$_1n",
+                      0
+                    ]
+                  },
+                  null,
+                  "$_1"
+                ]
+              }
+            }
+          }
+        ],
+        "columns": [
+          "SUM(qty)"
+        ],
+        "fields": [
+          "_1"
+        ],
+        "emptyRow": [
+          null
+        ]
+      }
+    },
+    {
+      "sql": "SELECT SUM(qty) FROM orders_items WHERE sku = 'SKU-007'",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$match": {
+              "items": {
+                "$type": "array"
+              }
+            }
+          },
+          {
+            "$unwind": "$items"
+          },
+          {
+            "$match": {
+              "items": {
+                "$type": "object"
+              },
+              "items.sku": "SKU-007"
+            }
+          },
+          {
+            "$group": {
+              "_id": null,
+              "_1": {
+                "$sum": "$items.qty"
+              },
+              "_1n": {
+                "$sum": {
+                  "$cond": [
+                    {
+                      "$gt": [
+                        "$items.qty",
+                        null
+                      ]
+                    },
+                    1,
+                    0
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": {
+                "$cond": [
+                  {
+                    "$eq": [
+                      "$_1n",
+                      0
+                    ]
+                  },
+                  null,
+                  "$_1"
+                ]
+              }
+            }
+          }
+        ],
+        "columns": [
+          "SUM(qty)"
+        ],
+        "fields": [
+          "_1"
+        ],
+        "emptyRow": [
+          null
+        ]
+      }
+    },
+    {
+      "sql": "SELECT sku FROM orders_items GROUP BY sku ORDER BY SUM(qty) DESC LIMIT 1",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$match": {
+              "items": {
+                "$type": "array"
+              }
+            }
+          },
+          {
+            "$unwind": "$items"
+          },
+          {
+            "$match": {
+              "items": {
+                "$type": "object"
+              }
+            }
+          },
+          {
+            "$group": {
+              "_id": {
+                "k1": {
+                  "$ifNull": [
+                    "$items.sku",
+                    null
+                  ]
+                }
+              },
+              "_h1": {
+                "$sum": "$items.qty"
+              },
+              "_h1n": {
+                "$sum": {
+                  "$cond": [
+                    {
+                      "$gt": [
+                        "$items.qty",
+                        null
+                      ]
+                    },
+                    1,
+                    0
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": "$_id.k1",
+              "__s1": {
+                "$cond": [
+                  {
+                    "$eq": [
+                      "$_h1n",
+                      0
+                    ]
+                  },
+                  null,
+                  "$_h1"
+                ]
+              }
+            }
+          },
+          {
+            "$sort": {
+              "__s1": -1
+            }
+          },
+          {
+            "$limit": 1
+          },
+          {
+            "$project": {
+              "_1": 1
+            }
+          }
+        ],
+        "columns": [
+          "sku"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT CAST(COUNT(*) AS REAL) / (SELECT COUNT(*) FROM orders) FROM orders_items",
+      "want": {
+        "error": "subqueries are not supported"
+      }
+    },
+    {
+      "sql": "SELECT COUNT(DISTINCT orders_id) FROM orders_items WHERE sku = 'SKU-001'",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$match": {
+              "items": {
+                "$type": "array"
+              }
+            }
+          },
+          {
+            "$unwind": "$items"
+          },
+          {
+            "$match": {
+              "items": {
+                "$type": "object"
+              },
+              "items.sku": "SKU-001"
+            }
+          },
+          {
+            "$group": {
+              "_id": null,
+              "_1": {
+                "$addToSet": {
+                  "$cond": [
+                    {
+                      "$gt": [
+                        "$_id",
+                        null
+                      ]
+                    },
+                    "$_id",
+                    "$$REMOVE"
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": {
+                "$size": [
+                  "$_1"
+                ]
+              }
+            }
+          }
+        ],
+        "columns": [
+          "COUNT(DISTINCT orders_id)"
+        ],
+        "fields": [
+          "_1"
+        ],
+        "emptyRow": [
+          0
+        ]
+      }
+    },
+    {
+      "sql": "SELECT SUM(qty * price) FROM orders_items WHERE sku = 'SKU-012'",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$match": {
+              "items": {
+                "$type": "array"
+              }
+            }
+          },
+          {
+            "$unwind": "$items"
+          },
+          {
+            "$match": {
+              "items": {
+                "$type": "object"
+              },
+              "items.sku": "SKU-012"
+            }
+          },
+          {
+            "$group": {
+              "_id": null,
+              "_1": {
+                "$sum": {
+                  "$multiply": [
+                    "$items.qty",
+                    "$items.price"
+                  ]
+                }
+              },
+              "_1n": {
+                "$sum": {
+                  "$cond": [
+                    {
+                      "$gt": [
+                        {
+                          "$multiply": [
+                            "$items.qty",
+                            "$items.price"
+                          ]
+                        },
+                        null
+                      ]
+                    },
+                    1,
+                    0
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": {
+                "$cond": [
+                  {
+                    "$eq": [
+                      "$_1n",
+                      0
+                    ]
+                  },
+                  null,
+                  "$_1"
+                ]
+              }
+            }
+          }
+        ],
+        "columns": [
+          "SUM(qty * price)"
+        ],
+        "fields": [
+          "_1"
+        ],
+        "emptyRow": [
+          null
+        ]
+      }
+    },
+    {
+      "sql": "SELECT sku FROM orders_items GROUP BY sku ORDER BY SUM(qty * price) DESC LIMIT 3",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$match": {
+              "items": {
+                "$type": "array"
+              }
+            }
+          },
+          {
+            "$unwind": "$items"
+          },
+          {
+            "$match": {
+              "items": {
+                "$type": "object"
+              }
+            }
+          },
+          {
+            "$group": {
+              "_id": {
+                "k1": {
+                  "$ifNull": [
+                    "$items.sku",
+                    null
+                  ]
+                }
+              },
+              "_h1": {
+                "$sum": {
+                  "$multiply": [
+                    "$items.qty",
+                    "$items.price"
+                  ]
+                }
+              },
+              "_h1n": {
+                "$sum": {
+                  "$cond": [
+                    {
+                      "$gt": [
+                        {
+                          "$multiply": [
+                            "$items.qty",
+                            "$items.price"
+                          ]
+                        },
+                        null
+                      ]
+                    },
+                    1,
+                    0
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": "$_id.k1",
+              "__s1": {
+                "$cond": [
+                  {
+                    "$eq": [
+                      "$_h1n",
+                      0
+                    ]
+                  },
+                  null,
+                  "$_h1"
+                ]
+              }
+            }
+          },
+          {
+            "$sort": {
+              "__s1": -1
+            }
+          },
+          {
+            "$limit": 3
+          },
+          {
+            "$project": {
+              "_1": 1
+            }
+          }
+        ],
+        "columns": [
+          "sku"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT SUM(i.qty) FROM orders_items AS i JOIN orders AS o ON o._id = i.orders_id WHERE o.status = 'shipped'",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$match": {
+              "status": "shipped",
+              "items": {
+                "$type": "array"
+              }
+            }
+          },
+          {
+            "$unwind": "$items"
+          },
+          {
+            "$match": {
+              "items": {
+                "$type": "object"
+              }
+            }
+          },
+          {
+            "$group": {
+              "_id": null,
+              "_1": {
+                "$sum": "$items.qty"
+              },
+              "_1n": {
+                "$sum": {
+                  "$cond": [
+                    {
+                      "$gt": [
+                        "$items.qty",
+                        null
+                      ]
+                    },
+                    1,
+                    0
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": {
+                "$cond": [
+                  {
+                    "$eq": [
+                      "$_1n",
+                      0
+                    ]
+                  },
+                  null,
+                  "$_1"
+                ]
+              }
+            }
+          }
+        ],
+        "columns": [
+          "SUM(i.qty)"
+        ],
+        "fields": [
+          "_1"
+        ],
+        "emptyRow": [
+          null
+        ]
+      }
+    },
+    {
+      "sql": "SELECT AVG(qty) FROM orders_items WHERE sku = 'SKU-020'",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$match": {
+              "items": {
+                "$type": "array"
+              }
+            }
+          },
+          {
+            "$unwind": "$items"
+          },
+          {
+            "$match": {
+              "items": {
+                "$type": "object"
+              },
+              "items.sku": "SKU-020"
+            }
+          },
+          {
+            "$group": {
+              "_id": null,
+              "_1": {
+                "$avg": "$items.qty"
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": 1
+            }
+          }
+        ],
+        "columns": [
+          "AVG(qty)"
+        ],
+        "fields": [
+          "_1"
+        ],
+        "emptyRow": [
+          null
+        ]
+      }
+    },
+    {
+      "sql": "SELECT COUNT(*) FROM orders_items WHERE qty = 5",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$match": {
+              "items": {
+                "$type": "array"
+              }
+            }
+          },
+          {
+            "$unwind": "$items"
+          },
+          {
+            "$match": {
+              "items": {
+                "$type": "object"
+              },
+              "items.qty": 5
+            }
+          },
+          {
+            "$group": {
+              "_id": null,
+              "_1": {
+                "$sum": 1
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": 1
+            }
+          }
+        ],
+        "columns": [
+          "COUNT(*)"
+        ],
+        "fields": [
+          "_1"
+        ],
+        "emptyRow": [
+          0
+        ]
+      }
+    },
+    {
+      "sql": "SELECT SUM(o.total) FROM orders AS o JOIN customers AS c ON c._id = o.customer_id WHERE c.tier = 'enterprise'",
+      "want": {
+        "error": "only a join between a table and its child table on <parent>._id = <child>.<parent>_id is supported"
+      }
+    },
+    {
+      "sql": "SELECT COUNT(*) FROM orders AS o JOIN customers AS c ON c._id = o.customer_id WHERE c.address_city = 'London'",
+      "want": {
+        "error": "only a join between a table and its child table on <parent>._id = <child>.<parent>_id is supported"
+      }
+    },
+    {
+      "sql": "SELECT c.tier, AVG(o.total) FROM orders AS o JOIN customers AS c ON c._id = o.customer_id GROUP BY c.tier",
+      "want": {
+        "error": "only a join between a table and its child table on <parent>._id = <child>.<parent>_id is supported"
+      }
+    },
+    {
+      "sql": "SELECT COUNT(*) FROM customers WHERE _id NOT IN (SELECT customer_id FROM orders)",
+      "want": {
+        "error": "subqueries are not supported"
+      }
+    },
+    {
+      "sql": "SELECT COUNT(*) FROM orders WHERE CAST(strftime('%H', created) AS INTEGER) BETWEEN 9 AND 16",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$addFields": {
+              "__w1": {
+                "$and": [
+                  {
+                    "$gte": [
+                      {
+                        "$strftime": {
+                          "format": "%H",
+                          "date": "$created",
+                          "as": "int"
+                        }
+                      },
+                      9
+                    ]
+                  },
+                  {
+                    "$gt": [
+                      {
+                        "$strftime": {
+                          "format": "%H",
+                          "date": "$created",
+                          "as": "int"
+                        }
+                      },
+                      null
+                    ]
+                  },
+                  {
+                    "$lte": [
+                      {
+                        "$strftime": {
+                          "format": "%H",
+                          "date": "$created",
+                          "as": "int"
+                        }
+                      },
+                      16
+                    ]
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "$match": {
+              "__w1": true
+            }
+          },
+          {
+            "$unset": "__w1"
+          },
+          {
+            "$group": {
+              "_id": null,
+              "_1": {
+                "$sum": 1
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": 1
+            }
+          }
+        ],
+        "columns": [
+          "COUNT(*)"
+        ],
+        "fields": [
+          "_1"
+        ],
+        "emptyRow": [
+          0
+        ]
+      }
+    },
+    {
+      "sql": "SELECT strftime('%w', created) FROM orders GROUP BY strftime('%w', created) ORDER BY COUNT(*) DESC LIMIT 1",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$group": {
+              "_id": {
+                "k1": {
+                  "$strftime": {
+                    "format": "%w",
+                    "date": "$created"
+                  }
+                }
+              },
+              "_h1": {
+                "$sum": 1
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": "$_id.k1",
+              "__s1": "$_h1"
+            }
+          },
+          {
+            "$sort": {
+              "__s1": -1
+            }
+          },
+          {
+            "$limit": 1
+          },
+          {
+            "$project": {
+              "_1": 1
+            }
+          }
+        ],
+        "columns": [
+          "strftime('%w', created)"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT COUNT(*) FROM orders WHERE total BETWEEN 100 AND 200",
+      "want": {
+        "kind": "count",
+        "ns": "shop.orders",
+        "filter": {
+          "total": {
+            "$gte": 100,
+            "$lte": 200
+          }
+        },
+        "columns": [
+          "COUNT(*)"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT COUNT(*) FROM orders WHERE status IN ('paid', 'shipped')",
+      "want": {
+        "kind": "count",
+        "ns": "shop.orders",
+        "filter": {
+          "status": {
+            "$in": [
+              "paid",
+              "shipped"
+            ]
+          }
+        },
+        "columns": [
+          "COUNT(*)"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT _id FROM orders WHERE total > 900 AND city = 'Lyon'",
+      "want": {
+        "kind": "find",
+        "ns": "shop.orders",
+        "filter": {
+          "total": {
+            "$gt": 900
+          },
+          "city": "Lyon"
+        },
+        "projection": {
+          "_id": 1
+        },
+        "columns": [
+          "_id"
+        ],
+        "fields": [
+          "_id"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT COUNT(*) FROM customers WHERE name LIKE 'A%'",
+      "want": {
+        "kind": "count",
+        "ns": "shop.customers",
+        "filter": {
+          "name": {
+            "$regex": "^A.*$",
+            "$options": "is"
+          }
+        },
+        "columns": [
+          "COUNT(*)"
+        ],
+        "fields": [
+          "_1"
+        ],
+        "warnings": [
+          "like-no-index"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT status, MIN(total) FROM orders GROUP BY status",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$group": {
+              "_id": {
+                "k1": {
+                  "$ifNull": [
+                    "$status",
+                    null
+                  ]
+                }
+              },
+              "_2": {
+                "$min": "$total"
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": "$_id.k1",
+              "_2": 1
+            }
+          }
+        ],
+        "columns": [
+          "status",
+          "MIN(total)"
+        ],
+        "fields": [
+          "_1",
+          "_2"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT COUNT(DISTINCT customer_id) FROM orders WHERE strftime('%Y', created) = '2026'",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$match": {
+              "created": {
+                "$gte": {
+                  "$date": "2026-01-01T00:00:00Z"
+                },
+                "$lt": {
+                  "$date": "2027-01-01T00:00:00Z"
+                }
+              }
+            }
+          },
+          {
+            "$group": {
+              "_id": null,
+              "_1": {
+                "$addToSet": {
+                  "$cond": [
+                    {
+                      "$gt": [
+                        "$customer_id",
+                        null
+                      ]
+                    },
+                    "$customer_id",
+                    "$$REMOVE"
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": {
+                "$size": [
+                  "$_1"
+                ]
+              }
+            }
+          }
+        ],
+        "columns": [
+          "COUNT(DISTINCT customer_id)"
+        ],
+        "fields": [
+          "_1"
+        ],
+        "emptyRow": [
+          0
+        ]
+      }
+    },
+    {
+      "sql": "SELECT status FROM orders GROUP BY status ORDER BY AVG(total) DESC LIMIT 1",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$group": {
+              "_id": {
+                "k1": {
+                  "$ifNull": [
+                    "$status",
+                    null
+                  ]
+                }
+              },
+              "_h1": {
+                "$avg": "$total"
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": "$_id.k1",
+              "__s1": "$_h1"
+            }
+          },
+          {
+            "$sort": {
+              "__s1": -1
+            }
+          },
+          {
+            "$limit": 1
+          },
+          {
+            "$project": {
+              "_1": 1
+            }
+          }
+        ],
+        "columns": [
+          "status"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT COUNT(*) FROM orders WHERE city = 'Seattle' AND strftime('%Y', created) = '2025'",
+      "want": {
+        "kind": "count",
+        "ns": "shop.orders",
+        "filter": {
+          "city": "Seattle",
+          "created": {
+            "$gte": {
+              "$date": "2025-01-01T00:00:00Z"
+            },
+            "$lt": {
+              "$date": "2026-01-01T00:00:00Z"
+            }
+          }
+        },
+        "columns": [
+          "COUNT(*)"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT strftime('%Y', created), SUM(total) FROM orders GROUP BY strftime('%Y', created)",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$group": {
+              "_id": {
+                "k1": {
+                  "$dateTrunc": {
+                    "date": "$created",
+                    "unit": "year"
+                  }
+                }
+              },
+              "_2": {
+                "$sum": "$total"
+              },
+              "_2n": {
+                "$sum": {
+                  "$cond": [
+                    {
+                      "$gt": [
+                        "$total",
+                        null
+                      ]
+                    },
+                    1,
+                    0
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": {
+                "$strftime": {
+                  "format": "%Y",
+                  "date": "$_id.k1"
+                }
+              },
+              "_2": {
+                "$cond": [
+                  {
+                    "$eq": [
+                      "$_2n",
+                      0
+                    ]
+                  },
+                  null,
+                  "$_2"
+                ]
+              }
+            }
+          }
+        ],
+        "columns": [
+          "strftime('%Y', created)",
+          "SUM(total)"
+        ],
+        "fields": [
+          "_1",
+          "_2"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT COUNT(*) FROM customers WHERE signup < '2024-01-01'",
+      "want": {
+        "kind": "count",
+        "ns": "shop.customers",
+        "filter": {
+          "signup": {
+            "$lt": {
+              "$date": "2024-01-01T00:00:00Z"
+            }
+          }
+        },
+        "columns": [
+          "COUNT(*)"
+        ],
+        "fields": [
+          "_1"
+        ],
+        "warnings": [
+          "date-text-compare"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT DISTINCT city FROM orders",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$group": {
+              "_id": {
+                "k1": {
+                  "$ifNull": [
+                    "$city",
+                    null
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": "$_id.k1"
+            }
+          }
+        ],
+        "columns": [
+          "city"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT COUNT(*) FROM (SELECT city FROM orders GROUP BY city HAVING COUNT(*) > 1000)",
+      "want": {
+        "error": "subqueries are not supported"
+      }
+    },
+    {
+      "sql": "SELECT COUNT(*) FROM (SELECT orders_id FROM orders_items GROUP BY orders_id HAVING COUNT(*) > 3)",
+      "want": {
+        "error": "subqueries are not supported"
+      }
+    }
+  ]
+}

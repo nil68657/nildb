@@ -7,6 +7,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/nil68657/nildb/internal/keyenc"
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
@@ -214,4 +215,138 @@ func TestErrorCodes(t *testing.T) {
 	if Code(err) != CodeImmutableField {
 		t.Fatalf("immutable _id code %d", Code(err))
 	}
+}
+
+func TestCoveredBy(t *testing.T) {
+	fields := []string{"a", "b.c", "_id"}
+	cases := []struct {
+		filter string
+		want   bool
+	}{
+		{`{}`, true},
+		{`{"a": 1}`, true},
+		{`{"a": {"$eq": "x"}, "b.c": {"$gte": 2, "$lt": 9}}`, true},
+		{`{"$and": [{"a": {"$in": [1, "x"]}}, {"_id": {"$gt": 5}}]}`, true},
+		{`{"a": {"b": 1}}`, true},
+		{`{"a": {"$all": [1]}}`, true},
+		{`{"a": {"$date": "2025-01-01T00:00:00Z"}}`, true},
+		{`{"a": null}`, false},
+		{`{"a": {"$in": [1, null]}}`, false},
+		{`{"a": {"$in": [1, {"$regularExpression": {"pattern": "^x", "options": ""}}]}}`, false},
+		{`{"a": {"$in": [[1]]}}`, false},
+		{`{"a": [1, 2]}`, false},
+		{`{"a": {"$gt": {"$minKey": 1}}}`, false},
+		{`{"a": {"$lt": {"$maxKey": 1}}}`, false},
+		{`{"a": {"$numberDecimal": "1"}}`, false},
+		{`{"a": {"$regex": "^x"}}`, false},
+		{`{"a": {"$ne": 1}}`, false},
+		{`{"a": {"$nin": [1]}}`, false},
+		{`{"a": {"$exists": true}}`, false},
+		{`{"a": {"$type": "int"}}`, false},
+		{`{"a": {"$not": {"$gt": 1}}}`, false},
+		{`{"$or": [{"a": 1}, {"a": 2}]}`, false},
+		{`{"$nor": [{"a": 1}]}`, false},
+		{`{"a": {"$elemMatch": {"$gt": 1}}}`, false},
+		{`{"a": {"$size": 1}}`, false},
+		{`{"a": {"$mod": [2, 0]}}`, false},
+		{`{"b": 1}`, false},
+		{`{"b.c.d": 1}`, false},
+		{`{"c": 1}`, false},
+		{`{"a": 1, "c": 1}`, false},
+		{`{"$alwaysTrue": 1}`, false},
+	}
+	for _, c := range cases {
+		m, err := Compile(ejson(t, c.filter), nil)
+		if err != nil {
+			t.Fatalf("Compile(%s): %v", c.filter, err)
+		}
+		if got := m.CoveredBy(fields); got != c.want {
+			t.Errorf("CoveredBy(%s) = %v, want %v", c.filter, got, c.want)
+		}
+	}
+	m, _ := Compile(ejson(t, `{"a": 1}`), nil)
+	if m.CoveredBy(nil) {
+		t.Error("a filter on a is covered by no fields")
+	}
+}
+
+// TestCoveredByDecodedRows checks the promise CoveredBy makes: a covered
+// filter matches a document exactly when it matches the document rebuilt
+// from the keyenc-decoded values of the covered fields.
+func TestCoveredByDecodedRows(t *testing.T) {
+	vals := []any{nil, int32(1), int64(1), 1.0, 2.5, int64(1 << 40), "x", "y", "", true, false,
+		bson.DateTime(1000), bson.DateTime(2000), bson.ObjectID{1}, bson.D{{Key: "k", Value: int32(1)}}, bson.Undefined{}}
+	ops := []string{"$eq", "$gt", "$gte", "$lt", "$lte", "$in"}
+	operands := []string{`1`, `{"$numberLong": "1"}`, `1.0`, `2.5`, `"x"`, `""`, `true`, `{"$date": "1970-01-01T00:00:01Z"}`, `{"$oid": "010000000000000000000000"}`, `{"k": 1}`}
+	var docs []bson.Raw
+	for i, a := range vals {
+		for j, c := range vals {
+			d := bson.D{{Key: "_id", Value: int32(i*len(vals) + j)}}
+			if a != nil || i%2 == 0 {
+				d = append(d, bson.E{Key: "a", Value: a})
+			}
+			if c != nil || j%2 == 0 {
+				d = append(d, bson.E{Key: "b", Value: bson.D{{Key: "c", Value: c}}})
+			} else if j%3 == 0 {
+				d = append(d, bson.E{Key: "b", Value: "scalar"})
+			}
+			raw, err := bson.Marshal(d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			docs = append(docs, raw)
+		}
+	}
+	decoded := func(d bson.Raw) bson.Raw {
+		out := bson.D{}
+		for _, f := range []string{"_id", "a", "b.c"} {
+			vs, _ := IndexValues(d, f)
+			enc, err := keyenc.Encode(nil, vs[0])
+			if err != nil {
+				t.Fatalf("Encode: %v", err)
+			}
+			v, _, err := keyenc.Decode(enc)
+			if err != nil {
+				t.Fatalf("Decode: %v", err)
+			}
+			if f == "b.c" {
+				out = append(out, bson.E{Key: "b", Value: bson.D{{Key: "c", Value: v}}})
+			} else {
+				out = append(out, bson.E{Key: f, Value: v})
+			}
+		}
+		raw, err := bson.Marshal(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	n := 0
+	for _, field := range []string{"a", "b.c"} {
+		for _, op := range ops {
+			for _, x := range operands {
+				arg := x
+				if op == "$in" {
+					arg = "[" + x + `, "y"]`
+				}
+				filter := fmt.Sprintf(`{%q: {%q: %s}}`, field, op, arg)
+				m, err := Compile(ejson(t, filter), nil)
+				if err != nil {
+					t.Fatalf("Compile(%s): %v", filter, err)
+				}
+				if !m.CoveredBy([]string{"_id", "a", "b.c"}) {
+					t.Fatalf("%s is not covered", filter)
+				}
+				for _, d := range docs {
+					want, _ := m.Match(d)
+					got, _ := m.Match(decoded(d))
+					if got != want {
+						t.Fatalf("%s on %s: decoded row %v, stored row %v", filter, FormatEJSON(d), got, want)
+					}
+					n++
+				}
+			}
+		}
+	}
+	t.Logf("%d filter and document pairs agree", n)
 }

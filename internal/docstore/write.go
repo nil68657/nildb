@@ -187,13 +187,22 @@ func countDelta(txn store.Txn, coll *catalog.Collection, n int64) {
 
 // Insert writes a new document with its index entries and a +1 count
 // merge. row must start with _id, as doc.ValidateInsert and Update.Apply
-// return it. A document whose _id exists fails with a *DupKeyError on
-// index "_id_"; a unique violation, a Decimal128 in an indexed field,
-// parallel arrays or an invalid geometry fail before anything is written.
-// The caller holds the locks described in the package comment.
+// return it. A top-level name that folds to an alias of coll fails with
+// W1 (catalog.Aliases.CheckDoc, server-aliases.md 2.9) before anything is
+// read. A document whose _id exists fails with a *DupKeyError on index
+// "_id_"; a unique violation, a Decimal128 in an indexed field, parallel
+// arrays or an invalid geometry fail before anything is written. The
+// caller holds the locks described in the package comment; the shared
+// collection lock keeps DOC.ALIAS ADD from publishing an alias between
+// the check and the commit.
 func (d *Store) Insert(txn store.Txn, coll *catalog.Collection, row bson.Raw) error {
 	if coll.Dropped() {
 		return catalog.ErrCollectionDropped
+	}
+	// A collection without aliases pays one pointer load: CheckDoc on a
+	// nil set returns before reading row.
+	if err := coll.Aliases().CheckDoc(coll.NS, row); err != nil {
+		return err
 	}
 	id, ksID, err := docID(row)
 	if err != nil {

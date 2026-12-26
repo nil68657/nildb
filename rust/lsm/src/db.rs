@@ -401,7 +401,7 @@ pub fn open(dir: &Path, cfs: &[&str], opts: &Options) -> Result<LsmEngine> {
     vs.last_sequence = max_seq;
     vs.apply_in_memory(&edit)?;
     vs.write_new_manifest()?;
-    let wal = LogWriter::create(&log_path(dir, wal_number))?;
+    let wal = LogWriter::create_reserved(&log_path(dir, wal_number))?;
     sync_dir(dir)?;
 
     let live = vs.current.live_files();
@@ -758,7 +758,7 @@ impl Inner {
     /// Makes the memtable immutable and starts a new memtable and log.
     fn switch_memtable(&self, w: &mut Writer) -> Result<()> {
         let number = self.vs.lock().unwrap().new_file_number();
-        let new_wal = LogWriter::create(&log_path(&self.dir, number))?;
+        let new_wal = LogWriter::create_reserved(&log_path(&self.dir, number))?;
         let synced = match w.wal.as_mut() {
             Some(old) => old.sync(),
             None => Err(Error::Closed),

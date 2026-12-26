@@ -23,6 +23,7 @@ import (
 	"github.com/nil68657/nildb/internal/resp"
 	"github.com/nil68657/nildb/internal/store"
 	"github.com/nil68657/nildb/internal/testutil"
+	"github.com/nil68657/nildb/internal/tsstore"
 	"github.com/redis/go-redis/v9"
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
@@ -656,5 +657,91 @@ func TestInterference(t *testing.T) {
 		len(all), runs, docs, time.Since(start).Round(time.Millisecond), p50, p99, all[len(all)-1])
 	if !raceEnabled && p99 > 50*time.Millisecond {
 		t.Errorf("point operation p99 %v is above 50ms", p99)
+	}
+}
+
+// spawnTS is spawn with a time-series store passed to DOC.* and NIL.*
+// through WithTimeSeries. tsstore and the query engine close before the
+// store.
+func spawnTS(t *testing.T) *testutil.Env {
+	t.Helper()
+	var q *query.Engine
+	var ts *tsstore.Store
+	e := testutil.Spawn(t, nil, func(r *command.Registry, e *testutil.Env) error {
+		cat, err := catalog.Open(e.Store)
+		if err != nil {
+			return err
+		}
+		ds := docstore.New(e.Store, cat)
+		if err := ds.ResumeBuilds(); err != nil {
+			return err
+		}
+		if ts, err = tsstore.Open(e.Store, cat, e.Cfg); err != nil {
+			return err
+		}
+		q = query.New(e.Store, e.Cfg)
+		cmddoc.Register(r, cat, ds, q, cmddoc.WithTimeSeries(ts))
+		analytics.Register(r, e.Server, e.Cfg, cat, q, analytics.WithTimeSeries(ts))
+		return nil
+	})
+	t.Cleanup(func() {
+		q.Close()
+		if err := ts.Close(); err != nil {
+			t.Errorf("tsstore close: %v", err)
+		}
+	})
+	return e
+}
+
+// TestSnapshotListTSBytes: with a time-series store, NIL.SNAPSHOT LIST
+// reports the ts bytes written since each lease was taken; without one
+// the lease reply keeps its five fields.
+func TestSnapshotListTSBytes(t *testing.T) {
+	e := spawnTS(t)
+	c := e.Client(t, 3)
+	do(t, c, "DOC.CREATE", "t.ts", "TIMESERIES", "TIMEFIELD", "t", "METAFIELD", "m")
+	id := field(t, do(t, c, "NIL.SNAPSHOT", "CREATE"), "id")
+	now := time.Now().UnixMilli()
+	args := []any{"DOC.INSERT", "t.ts"}
+	for i := range 100 {
+		args = append(args, fmt.Sprintf(`{"t": {"$date": {"$numberLong": "%d"}}, "m": %d, "v": %d}`, now+int64(i), i%5, i))
+	}
+	if we := field(t, do(t, c, args...), "writeErrors").([]any); len(we) != 0 {
+		t.Fatalf("insert: %v", we)
+	}
+	list := do(t, c, "NIL.SNAPSHOT", "LIST").([]any)
+	if len(list) != 1 || field(t, list[0], "id") != id {
+		t.Fatalf("LIST = %v", list)
+	}
+	// Each head row is a 45-byte key plus its value.
+	if n := field(t, list[0], "ts_bytes_since_created").(int64); n < 100*45 {
+		t.Errorf("ts_bytes_since_created = %d, want at least %d", n, 100*45)
+	}
+
+	plain := spawn(t, nil).Client(t, 3)
+	do(t, plain, "NIL.SNAPSHOT", "CREATE")
+	list = do(t, plain, "NIL.SNAPSHOT", "LIST").([]any)
+	if len(list) != 1 {
+		t.Fatalf("LIST without tsstore = %v", list)
+	}
+	if m := list[0].(map[any]any); len(m) != 5 || m["ts_bytes_since_created"] != nil {
+		t.Errorf("LIST without tsstore = %v", m)
+	}
+}
+
+// TestInfoBlockLines: INFO analytics prints the block executor's
+// counters of query.Stats.
+func TestInfoBlockLines(t *testing.T) {
+	e := spawn(t, nil)
+	c := e.Client(t, 3)
+	for _, name := range []string{"analytics_blocks", "analytics_chunks_decoded", "analytics_chunks_from_headers", "analytics_head_rows", "analytics_last_mem_peak"} {
+		if n := infoField(t, c, name); n < 0 {
+			t.Errorf("%s = %d", name, n)
+		}
+	}
+	load(t, c, "t.i", 0, 50, row)
+	drain(t, c, "NIL.AGGREGATE", "t.i", `[{"$group": {"_id": "$k", "n": {"$sum": 1}}}]`)
+	if n := infoField(t, c, "analytics_last_mem_peak"); n <= 0 {
+		t.Errorf("analytics_last_mem_peak = %d after a $group", n)
 	}
 }

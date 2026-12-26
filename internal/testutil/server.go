@@ -66,18 +66,21 @@ func Spawn(t testing.TB, mutate func(*config.Config), regs ...RegisterFunc) *Env
 	}
 
 	st, err := store.Open(store.Config{
-		Dir:                 cfg.Dir,
-		Engine:              cfg.Engine,
-		BlockCacheBytes:     cfg.BlockCacheBytes(),
-		AnalyticsCacheBytes: cfg.AnalyticsCacheBytes(),
-		WriteBufferBytes:    cfg.WriteBufferBytes(),
-		BgIOBytesPerSec:     cfg.BgIOBytesPerSec(),
-		Fsync:               cfg.Fsync,
-		MaxSnapshots:        cfg.MaxSnapshots,
-		LeaseTTL:            cfg.LeaseTTL,
-		LeaseMax:            cfg.LeaseMax,
-		Statistics:          cfg.RocksStats,
-		Clock:               cfg.ClockFunc(),
+		Dir:                   cfg.Dir,
+		Engine:                cfg.Engine,
+		BlockCacheBytes:       cfg.BlockCacheBytes(),
+		AnalyticsCacheBytes:   cfg.AnalyticsCacheBytes(),
+		WriteBufferBytes:      cfg.WriteBufferBytes(),
+		BgIOBytesPerSec:       cfg.BgIOBytesPerSec(),
+		Fsync:                 cfg.Fsync,
+		MaxSnapshots:          cfg.MaxSnapshots,
+		LeaseTTL:              cfg.LeaseTTL,
+		LeaseMax:              cfg.LeaseMax,
+		Statistics:            cfg.RocksStats,
+		Clock:                 cfg.ClockFunc(),
+		RateLimiterMode:       cfg.RateLimiterMode,
+		RateLimiterNoAutoTune: !cfg.RateLimiterAutoTune,
+		ManualWALFlush:        cfg.ManualWALFlush,
 	})
 	if err != nil {
 		t.Fatalf("testutil: open store: %v", err)

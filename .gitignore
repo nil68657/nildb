@@ -7,3 +7,12 @@ data/
 /tmp/
 .claude/
 rust/target/
+models/
+# Large local folders live in *.nosync directories, which iCloud Drive does
+# not sync (~/Documents is synced). The old names are symlinks to them.
+*.nosync
+/bin
+/data
+/tmp
+/models
+/rust/target

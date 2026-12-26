@@ -5,12 +5,12 @@ package store
 // grocksdb v1.11.1 has no wrapper for rocksdb_readoptions_set_rate_limiter_priority,
 // but the linked Homebrew c.h (11.8.1) declares it and its getter. This
 // shim reads the C pointer out of grocksdb.ReadOptions' unexported first
-// field and calls them. A self-check runs once before first use: the field
-// must be named c, sit at offset 0 and be a pointer, the pointer must
-// round-trip readahead_size through the C getter, and the priority must
-// round-trip IO_TOTAL -> IO_LOW. If any check fails the shim turns itself
-// off and LowPriority does nothing; build with -tags nildb_no_shim to
-// remove it entirely.
+// field and calls them. A self-check runs once before first use: the
+// field must be named c, sit at offset 0 and be a pointer, the pointer
+// must round-trip readahead_size through the C getter, and the priority
+// must round-trip IO_TOTAL -> IO_LOW. If any check fails the shim turns
+// itself off and LowPriority does nothing. Build with -tags nildb_no_shim
+// to remove it entirely.
 
 /*
 #cgo LDFLAGS: -lrocksdb

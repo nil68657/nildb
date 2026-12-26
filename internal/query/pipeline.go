@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"time"
 
 	"github.com/nil68657/nildb/internal/catalog"
 	"github.com/nil68657/nildb/internal/doc"
@@ -22,6 +23,7 @@ type stage struct {
 	sort   doc.SortSpec // $sort
 	topK   int64        // $sort: keep only the first topK rows (0 = all)
 	n      int64        // $limit, $skip
+	count  string       // $count: the output field
 
 	// keeps reports whether the stage leaves the value at a dotted path
 	// unchanged, which lets a later $match move ahead of it. nil means
@@ -29,9 +31,15 @@ type stage struct {
 	keeps   func(path string) bool
 	build   func(x *Exec, in Operator) (Operator, error)
 	geoNear *geoNearSpec // a leading $geoNear, planned as the source
+	group   *groupSpec   // $group, for the streaming and covered rewrites
 }
 
-type stageParser func(arg bson.RawValue) (*stage, error)
+// compileCtx is what expressions see while a pipeline compiles: now is
+// the plan's $$NOW (Options.Now, or time.Now at plan time), one value for
+// every stage.
+type compileCtx struct{ now time.Time }
+
+type stageParser func(arg bson.RawValue, cc *compileCtx) (*stage, error)
 
 // stageParsers is the stage table. Each operator file registers its stages
 // from init, so a new stage is a new file.
@@ -56,14 +64,41 @@ func init() {
 // then $limit) into a top-k sort. A leading $match picks the source
 // through the find planner and is applied by the source itself; a $sort
 // right after it is dropped when the chosen index yields its order. A
-// leading $geoNear becomes the kNN source, with a following $limit pushed
-// into it.
+// $group there streams when its key follows the source order
+// (op_group_stream.go); a $count or $group reading only index fields runs
+// covered (scan_covered.go); otherwise a wide index range may give way to
+// a rowscan (cost.go). A leading $geoNear becomes the kNN source, with a
+// following $limit pushed into it. A time-series collection gets a
+// time-series plan (ts_plan.go). $$NOW is o.Now, or the store clock's
+// reading at this call when o.Now is zero; the plan's Options carry the
+// time used. Field aliases resolve before parsing, by the stage table of
+// resolvePipeline (alias.go), and the plan lists them in Plan.Aliases.
 func (e *Engine) PlanPipeline(coll *catalog.Collection, pipeline bson.Raw, o Options) (*Plan, error) {
-	stages, err := parseStages(pipeline)
+	r := resolverOf(coll)
+	if r != nil {
+		pipeline = resolvePipeline(pipeline, r)
+	}
+	p, err := e.planPipeline(coll, pipeline, o)
+	if err != nil {
+		return nil, err
+	}
+	p.Aliases = r.Used()
+	return p, nil
+}
+
+// planPipeline is PlanPipeline after alias resolution.
+func (e *Engine) planPipeline(coll *catalog.Collection, pipeline bson.Raw, o Options) (*Plan, error) {
+	if o.Now.IsZero() {
+		o.Now = e.now()
+	}
+	stages, err := parseStages(pipeline, &compileCtx{now: o.Now})
 	if err != nil {
 		return nil, err
 	}
 	stages = optimize(stages)
+	if coll != nil && coll.TimeSeries() != nil {
+		return e.planTimeSeries(coll, stages, o)
+	}
 	var sp *srcPlan
 	var filter *doc.Matcher
 	var lead []string
@@ -82,35 +117,76 @@ func (e *Engine) PlanPipeline(coll *catalog.Collection, pipeline bson.Raw, o Opt
 		rest, lead = rest[1:], []string{"$geoNear"}
 	} else {
 		var m *doc.Matcher
+		var filterRaw bson.Raw
 		if len(rest) > 0 && rest[0].name == "$match" {
 			if m, err = doc.Compile(rest[0].filter, geoHooks{}); err != nil {
 				return nil, err
 			}
+			filterRaw = rest[0].filter
 			rest = rest[1:]
 		}
+		var preds []doc.Predicate
+		if m != nil {
+			preds = m.IndexablePredicates()
+		}
+		// A $sort right after the $match asks the source for its order; a
+		// $group there asks for the order it would stream over, which
+		// only ranks the candidates.
 		var sortSpec doc.SortSpec
-		if len(rest) > 0 && rest[0].name == "$sort" {
-			sortSpec = rest[0].sort
-		}
+		optional := false
 		switch {
-		case coll == nil:
-			sp = emptySource()
-		case m != nil:
-			sp, err = e.source(coll, m.IndexablePredicates(), sortSpec, hintSpec{}, o)
-		default:
-			sp, err = e.source(coll, nil, sortSpec, hintSpec{}, o)
+		case len(rest) > 0 && rest[0].name == "$sort":
+			sortSpec = rest[0].sort
+		case len(rest) > 0 && rest[0].group != nil:
+			if segs, ok := streamSegs(rest[0].group.id); ok {
+				sortSpec, optional = streamOrder(segs, preds), true
+			}
 		}
-		if err != nil {
+		if coll == nil {
+			sp = emptySource()
+		} else if sp, err = e.source(coll, preds, sortSpec, optional, hintSpec{}, o); err != nil {
 			return nil, err
 		}
-		if sortSpec != nil && sp.sortOK {
-			rest = rest[1:]
+		keepOrder := false
+		if !optional && sortSpec != nil && sp.sortOK {
+			rest, keepOrder = rest[1:], true
+		}
+		stream := false
+		if len(rest) > 0 && rest[0].group != nil {
+			segs, ok := streamSegs(rest[0].group.id)
+			stream = ok && coll != nil && canStream(sp, segs, preds)
+			keepOrder = keepOrder || stream
+		}
+		if coll != nil {
+			need := coverNeed{}
+			switch {
+			case len(rest) == 0:
+			case rest[0].name == "$count":
+				need.ok = true
+			case rest[0].group != nil:
+				need = groupNeed(rest[0].group)
+			}
+			required := sortSpec
+			if optional {
+				required = nil
+			}
+			if cov := e.coveredSource(coll, sp, m, filterRaw, preds, need, o); cov != nil {
+				sp = cov
+			} else {
+				sp = e.costCheck(coll, sp, required, keepOrder, o)
+			}
+		}
+		if stream && o.allows(rewriteStream) {
+			rest = streamGroup(rest)
 		}
 		if m != nil && !m.MatchAll() {
 			filter, lead = m, []string{"$match"}
 		}
 	}
 	p := &Plan{e: e, opts: o, Source: sp.kind, Index: sp.index, Bounds: sp.bounds, EstimatedRows: sp.est, Stages: lead}
+	if sp.covered {
+		p.Executor = "covered"
+	}
 	for _, st := range rest {
 		p.Stages = append(p.Stages, st.label)
 	}
@@ -129,7 +205,21 @@ func (e *Engine) PlanPipeline(coll *catalog.Collection, pipeline bson.Raw, o Opt
 	return p, nil
 }
 
-func parseStages(pipeline bson.Raw) ([]*stage, error) {
+// streamGroup makes the $group that heads rest a streaming one, and drops
+// a $sort {_id: 1} right after it, whose order the stream already has.
+func streamGroup(rest []*stage) []*stage {
+	g := rest[0].group
+	rest[0].label = "$group (streaming)"
+	rest[0].build = func(x *Exec, in Operator) (Operator, error) {
+		return &streamGroupOp{x: x, in: in, spec: g}, nil
+	}
+	if len(rest) > 1 && rest[1].name == "$sort" && len(rest[1].sort) == 1 && rest[1].sort[0].Field == "_id" && !rest[1].sort[0].Desc {
+		return append([]*stage{rest[0]}, rest[2:]...)
+	}
+	return rest
+}
+
+func parseStages(pipeline bson.Raw, cc *compileCtx) ([]*stage, error) {
 	var out []*stage
 	it := iterDoc(pipeline)
 	for e, ok := it.next(); ok; e, ok = it.next() {
@@ -149,7 +239,7 @@ func parseStages(pipeline bson.Raw) ([]*stage, error) {
 		if name == "$geoNear" && len(out) > 0 {
 			return nil, exprErr(40602, "$geoNear is only valid as the first stage in a pipeline.")
 		}
-		st, err := parse(f.value())
+		st, err := parse(f.value(), cc)
 		if err != nil {
 			return nil, err
 		}
@@ -247,7 +337,7 @@ func filterPaths(d []byte) []string {
 	return out
 }
 
-func parseMatchStage(arg bson.RawValue) (*stage, error) {
+func parseMatchStage(arg bson.RawValue, _ *compileCtx) (*stage, error) {
 	if arg.Type != bson.TypeEmbeddedDocument {
 		return nil, exprErr(15959, "the match filter must be an expression in an object")
 	}
@@ -265,7 +355,7 @@ func parseMatchStage(arg bson.RawValue) (*stage, error) {
 	return st, nil
 }
 
-func parseSortStage(arg bson.RawValue) (*stage, error) {
+func parseSortStage(arg bson.RawValue, _ *compileCtx) (*stage, error) {
 	if arg.Type != bson.TypeEmbeddedDocument {
 		return nil, exprErr(15973, "the $sort key specification must be an object")
 	}
@@ -302,7 +392,7 @@ func wholeCount(arg bson.RawValue) (int64, bool) {
 	return int64(f), true
 }
 
-func parseLimitStage(arg bson.RawValue) (*stage, error) {
+func parseLimitStage(arg bson.RawValue, _ *compileCtx) (*stage, error) {
 	if _, ok := numOf(arg); !ok {
 		return nil, exprErr(15957, "the limit must be specified as a number")
 	}
@@ -315,7 +405,7 @@ func parseLimitStage(arg bson.RawValue) (*stage, error) {
 	return st, nil
 }
 
-func parseSkipStage(arg bson.RawValue) (*stage, error) {
+func parseSkipStage(arg bson.RawValue, _ *compileCtx) (*stage, error) {
 	if _, ok := numOf(arg); !ok {
 		return nil, exprErr(15972, "the skip must be specified as a number")
 	}
@@ -328,12 +418,12 @@ func parseSkipStage(arg bson.RawValue) (*stage, error) {
 	return st, nil
 }
 
-func parseCountStage(arg bson.RawValue) (*stage, error) {
+func parseCountStage(arg bson.RawValue, _ *compileCtx) (*stage, error) {
 	name, err := parseCountName(arg)
 	if err != nil {
 		return nil, err
 	}
-	return &stage{label: "$count", build: func(x *Exec, in Operator) (Operator, error) {
+	return &stage{label: "$count", count: name, build: func(x *Exec, in Operator) (Operator, error) {
 		return &countOp{x: x, in: in, name: name}, nil
 	}}, nil
 }

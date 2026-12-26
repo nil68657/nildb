@@ -1,0 +1,450 @@
+{
+  "about": "Design section 8.11: the command choice, the find projection with _id, and SQLite's result labels.",
+  "schema": "shop",
+  "cases": [
+    {
+      "sql": "SELECT name FROM customers",
+      "want": {
+        "kind": "find",
+        "ns": "shop.customers",
+        "filter": {},
+        "projection": {
+          "_id": 0,
+          "name": 1
+        },
+        "columns": [
+          "name"
+        ],
+        "fields": [
+          "name"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT _id, name FROM customers",
+      "want": {
+        "kind": "find",
+        "ns": "shop.customers",
+        "filter": {},
+        "projection": {
+          "_id": 1,
+          "name": 1
+        },
+        "columns": [
+          "_id",
+          "name"
+        ],
+        "fields": [
+          "_id",
+          "name"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT * FROM customers",
+      "want": {
+        "kind": "find",
+        "ns": "shop.customers",
+        "filter": {},
+        "projection": {
+          "_id": 1,
+          "address.city": 1,
+          "address.country": 1,
+          "name": 1,
+          "signup": 1,
+          "tier": 1
+        },
+        "columns": [
+          "_id",
+          "address_city",
+          "address_country",
+          "name",
+          "signup",
+          "tier"
+        ],
+        "fields": [
+          "_id",
+          "address.city",
+          "address.country",
+          "name",
+          "signup",
+          "tier"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT c.* FROM customers AS c WHERE c.tier = 'pro'",
+      "want": {
+        "kind": "find",
+        "ns": "shop.customers",
+        "filter": {
+          "tier": "pro"
+        },
+        "projection": {
+          "_id": 1,
+          "address.city": 1,
+          "address.country": 1,
+          "name": 1,
+          "signup": 1,
+          "tier": 1
+        },
+        "columns": [
+          "_id",
+          "address_city",
+          "address_country",
+          "name",
+          "signup",
+          "tier"
+        ],
+        "fields": [
+          "_id",
+          "address.city",
+          "address.country",
+          "name",
+          "signup",
+          "tier"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT name AS n, tier, address_city FROM customers ORDER BY address_city, n DESC LIMIT 10 OFFSET 20",
+      "want": {
+        "kind": "find",
+        "ns": "shop.customers",
+        "filter": {},
+        "projection": {
+          "_id": 0,
+          "name": 1,
+          "tier": 1,
+          "address.city": 1
+        },
+        "sort": {
+          "address.city": 1,
+          "name": -1
+        },
+        "skip": 20,
+        "limit": 10,
+        "columns": [
+          "n",
+          "tier",
+          "address_city"
+        ],
+        "fields": [
+          "name",
+          "tier",
+          "address.city"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT name FROM customers LIMIT 3, 7",
+      "want": {
+        "kind": "find",
+        "ns": "shop.customers",
+        "filter": {},
+        "projection": {
+          "_id": 0,
+          "name": 1
+        },
+        "skip": 3,
+        "limit": 7,
+        "columns": [
+          "name"
+        ],
+        "fields": [
+          "name"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT name FROM customers LIMIT 0",
+      "want": {
+        "kind": "find",
+        "ns": "shop.customers",
+        "filter": {
+          "$alwaysFalse": 1
+        },
+        "projection": {
+          "_id": 0,
+          "name": 1
+        },
+        "columns": [
+          "name"
+        ],
+        "fields": [
+          "name"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT name FROM customers ORDER BY name NULLS LAST",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.customers",
+        "pipeline": [
+          {
+            "$addFields": {
+              "__s1": {
+                "$cond": [
+                  {
+                    "$gt": [
+                      "$name",
+                      null
+                    ]
+                  },
+                  0,
+                  1
+                ]
+              }
+            }
+          },
+          {
+            "$sort": {
+              "__s1": 1,
+              "name": 1
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": "$name"
+            }
+          }
+        ],
+        "columns": [
+          "name"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT name FROM customers ORDER BY name COLLATE NOCASE",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.customers",
+        "pipeline": [
+          {
+            "$addFields": {
+              "__s1": {
+                "$cond": [
+                  {
+                    "$gt": [
+                      "$name",
+                      null
+                    ]
+                  },
+                  {
+                    "$toLower": [
+                      "$name"
+                    ]
+                  },
+                  null
+                ]
+              }
+            }
+          },
+          {
+            "$sort": {
+              "__s1": 1
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": "$name"
+            }
+          }
+        ],
+        "columns": [
+          "name"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT name, name || '!' FROM customers ORDER BY 2 DESC LIMIT 1",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.customers",
+        "pipeline": [
+          {
+            "$addFields": {
+              "__s1": {
+                "$concat": [
+                  "$name",
+                  "!"
+                ]
+              }
+            }
+          },
+          {
+            "$sort": {
+              "__s1": -1
+            }
+          },
+          {
+            "$limit": 1
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": "$name",
+              "_2": {
+                "$concat": [
+                  "$name",
+                  "!"
+                ]
+              }
+            }
+          }
+        ],
+        "columns": [
+          "name",
+          "name || '!'"
+        ],
+        "fields": [
+          "_1",
+          "_2"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT total * 2 AS doubled FROM orders ORDER BY doubled DESC LIMIT 3",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$addFields": {
+              "__s1": {
+                "$multiply": [
+                  "$total",
+                  2
+                ]
+              }
+            }
+          },
+          {
+            "$sort": {
+              "__s1": -1
+            }
+          },
+          {
+            "$limit": 3
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": {
+                "$multiply": [
+                  "$total",
+                  2
+                ]
+              }
+            }
+          }
+        ],
+        "columns": [
+          "doubled"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT AVG(o.total), count(*), o.city FROM orders AS o",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$group": {
+              "_id": null,
+              "_1": {
+                "$avg": "$total"
+              },
+              "_2": {
+                "$sum": 1
+              },
+              "_b1": {
+                "$first": "$city"
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": 1,
+              "_2": 1,
+              "_3": "$_b1"
+            }
+          }
+        ],
+        "columns": [
+          "AVG(o.total)",
+          "count(*)",
+          "city"
+        ],
+        "fields": [
+          "_1",
+          "_2",
+          "_3"
+        ],
+        "emptyRow": [
+          null,
+          0,
+          null
+        ]
+      }
+    },
+    {
+      "sql": "SELECT tier year, COUNT(*) count FROM customers GROUP BY year ORDER BY count",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.customers",
+        "pipeline": [
+          {
+            "$group": {
+              "_id": {
+                "k1": {
+                  "$ifNull": [
+                    "$tier",
+                    null
+                  ]
+                }
+              },
+              "_2": {
+                "$sum": 1
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": "$_id.k1",
+              "_2": 1
+            }
+          },
+          {
+            "$sort": {
+              "_2": 1
+            }
+          }
+        ],
+        "columns": [
+          "year",
+          "count"
+        ],
+        "fields": [
+          "_1",
+          "_2"
+        ]
+      }
+    }
+  ]
+}

@@ -127,8 +127,8 @@ func (a *admin) cfInfo(c *command.Ctx, args [][]byte) resp.Reply {
 }
 
 // compact is ROCKS.COMPACT [CF cf] [FROM hex] [TO hex]. Without CF it
-// compacts the eight column families one after another; a missing bound
-// is open.
+// compacts the nine column families, ts included, one after another; a
+// missing bound is open.
 func (a *admin) compact(c *command.Ctx, args [][]byte) resp.Reply {
 	cfs := allCFs()
 	var lo, hi []byte

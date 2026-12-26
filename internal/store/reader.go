@@ -43,18 +43,30 @@ var (
 	_ Reader = (*snapReader)(nil)
 )
 
+// readErr is the error of a read that starts now: ErrClosed after Close,
+// ErrShutdown after CancelReads, nil otherwise.
+func (s *Store) readErr() error {
+	if s.closed.Load() {
+		return ErrClosed
+	}
+	if s.canceled.Load() {
+		return ErrShutdown
+	}
+	return nil
+}
+
 // Get implements Reader on live committed state.
 func (s *Store) Get(cf CF, key []byte) ([]byte, bool, error) {
-	if s.closed.Load() {
-		return nil, false, ErrClosed
+	if err := s.readErr(); err != nil {
+		return nil, false, err
 	}
 	return s.kv.get(nil, cf, key)
 }
 
 // GetPinned implements Reader on live committed state.
 func (s *Store) GetPinned(cf CF, key []byte, fn func(val []byte) error) (bool, error) {
-	if s.closed.Load() {
-		return false, ErrClosed
+	if err := s.readErr(); err != nil {
+		return false, err
 	}
 	p, err := s.kv.getPinned(nil, cf, key)
 	return callPinned(p, err, fn)
@@ -63,16 +75,16 @@ func (s *Store) GetPinned(cf CF, key []byte, fn func(val []byte) error) (bool, e
 // MultiGet implements Reader on live committed state through RocksDB's
 // batched MultiGet (one cgo call).
 func (s *Store) MultiGet(cf CF, keys [][]byte) ([][]byte, error) {
-	if s.closed.Load() {
-		return nil, ErrClosed
+	if err := s.readErr(); err != nil {
+		return nil, err
 	}
 	return s.kv.multiGet(nil, cf, keys)
 }
 
 // Iter implements Reader on live committed state.
 func (s *Store) Iter(cf CF, lo, hi []byte, o IterOpts) Iterator {
-	if s.closed.Load() {
-		return &failedIter{err: ErrClosed}
+	if err := s.readErr(); err != nil {
+		return &failedIter{err: err}
 	}
 	return s.kv.iter(nil, cf, lo, hi, o)
 }
@@ -102,8 +114,8 @@ func (r *snapReader) with(fn func(snap kvSnap) error) error {
 	if r.h.released {
 		return ErrLeaseExpired
 	}
-	if r.s.closed.Load() {
-		return ErrClosed
+	if err := r.s.readErr(); err != nil {
+		return err
 	}
 	return fn(r.h.snap)
 }
@@ -140,8 +152,8 @@ func (r *snapReader) MultiGet(cf CF, keys [][]byte) (vals [][]byte, err error) {
 }
 
 func (r *snapReader) Iter(cf CF, lo, hi []byte, o IterOpts) Iterator {
-	if r.s.closed.Load() {
-		return &failedIter{err: ErrClosed}
+	if err := r.s.readErr(); err != nil {
+		return &failedIter{err: err}
 	}
 	r.h.mu.RLock()
 	defer r.h.mu.RUnlock()

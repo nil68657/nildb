@@ -26,7 +26,17 @@
 // Namespaces are single strings such as "shop.orders" or "orders". The
 // catalog stores them as given; DOC.* commands take one namespace string
 // and never split it into database and collection, except that
-// DOC.COLLECTIONS lists by prefix.
+// DOC.COLLECTIONS lists by prefix. Names ending in ".__ts" belong to the
+// hidden collections of TS.* keys (RedisNS); no other collection can be
+// created under one.
+//
+// Time-series collections (timeseries.go) carry TimeSeriesOptions in their
+// record. The batch that records the first one also writes
+// layout.LayoutMarker2 when the store's layout level is below 2.
+//
+// Field aliases (alias.go) live in the collection record too. The batch
+// that records the first alias of a store writes layout.LayoutMarker3
+// when the level is below 3. No catalog write lowers the marker.
 package catalog
 
 import (
@@ -82,14 +92,18 @@ var (
 )
 
 // Collection is one document collection. Its identity (ID, NS, Created)
-// never changes; the index list is replaced wholesale on DDL, so a slice
-// returned by Indexes is safe to read without a lock and never changes.
+// and its time-series options never change; the index list and the alias
+// set are replaced wholesale on DDL, so a slice returned by Indexes and a
+// set returned by Aliases are safe to read without a lock and never
+// change.
 type Collection struct {
 	ID      uint32
 	NS      string
 	Created int64 // unix milliseconds
 
+	ts      *TimeSeriesOptions // nil for an ordinary collection
 	indexes atomic.Pointer[[]*Index]
+	aliases atomic.Pointer[Aliases] // nil when the collection has none
 	dropped atomic.Bool
 }
 
@@ -143,6 +157,9 @@ func CollLock(id uint32, exclusive bool) store.LockKey {
 // safe for concurrent use.
 type Catalog struct {
 	st *store.Store
+	// begin starts the batch that records a new collection. It is
+	// st.Begin; tests replace it to inspect that batch.
+	begin func() store.Txn
 
 	// ddl serialises id allocation, catalog writes and LiveSet updates.
 	ddl      sync.Mutex
@@ -164,6 +181,7 @@ type Catalog struct {
 func Open(st *store.Store) (*Catalog, error) {
 	c := &Catalog{
 		st:       st,
+		begin:    st.Begin,
 		nextColl: 1,
 		nextIdx:  1,
 		byNS:     make(map[string]*Collection),
@@ -210,6 +228,7 @@ func Open(st *store.Store) (*Catalog, error) {
 }
 
 func (c *Catalog) loadCollections() error {
+	level := c.st.LayoutLevel()
 	lo := []byte{layout.CollTag}
 	it := c.st.Iter(store.CFDefault, lo, []byte{layout.CollTag + 1}, store.IterOpts{FillCache: true})
 	defer it.Close()
@@ -221,6 +240,11 @@ func (c *Catalog) loadCollections() error {
 		coll, err := decodeCollection(ns, it.Value())
 		if err != nil {
 			return err
+		}
+		if coll.Aliases() != nil && level < 3 {
+			// Only a batch that also writes LayoutMarker3 records an
+			// alias, so the record and the marker disagree.
+			return corrupt("collection %q has aliases but the layout marker is %q", ns, layout.LayoutMarkerOf(level))
 		}
 		if prev, dup := c.byID[coll.ID]; dup {
 			return corrupt("collections %q and %q share coll_id %d", prev.NS, ns, coll.ID)
@@ -346,9 +370,10 @@ func ValidateNS(ns string) error {
 	return nil
 }
 
-// Create records a new collection. It fails with code 48 when ns exists.
+// Create records a new collection. It fails with code 48 when ns exists
+// and with code 73 when ns ends in ".__ts".
 func (c *Catalog) Create(ns string) (*Collection, error) {
-	coll, created, err := c.ensure(ns)
+	coll, created, err := c.ensure(ns, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -360,16 +385,26 @@ func (c *Catalog) Create(ns string) (*Collection, error) {
 
 // Ensure returns the collection called ns, creating it when it does not
 // exist, which is what an insert into a new namespace does. created
-// reports whether this call created it.
+// reports whether this call created it. The collection it returns may be
+// a time-series collection; it creates only ordinary ones, and refuses to
+// create one whose name ends in ".__ts" (code 73).
 func (c *Catalog) Ensure(ns string) (coll *Collection, created bool, err error) {
 	if coll, ok := c.Resolve(ns); ok {
 		return coll, false, nil
 	}
-	return c.ensure(ns)
+	return c.ensure(ns, nil)
 }
 
-func (c *Catalog) ensure(ns string) (*Collection, bool, error) {
+// ensure returns the collection called ns, or records a new one with
+// time-series options ts (nil for an ordinary collection, otherwise
+// filled in). When ts is set and the store's layout level is below 2, the
+// same batch rewrites the marker to LayoutMarker2; a store at level 3
+// keeps LayoutMarker3, which allows time series too.
+func (c *Catalog) ensure(ns string, ts *TimeSeriesOptions) (*Collection, bool, error) {
 	if err := ValidateNS(ns); err != nil {
+		return nil, false, err
+	}
+	if err := checkKindNS(ns, ts); err != nil {
 		return nil, false, err
 	}
 	c.ddl.Lock()
@@ -381,12 +416,18 @@ func (c *Catalog) ensure(ns string) (*Collection, bool, error) {
 	if err != nil {
 		return nil, false, err
 	}
-	coll := &Collection{ID: id, NS: ns, Created: c.st.Clock()().UnixMilli()}
+	coll := &Collection{ID: id, NS: ns, Created: c.st.Clock()().UnixMilli(), ts: ts}
 	// Publish before the batch that records the id commits.
 	c.publish(c.live.Load().with(id))
-	txn := c.st.Begin()
+	txn := c.begin()
 	txn.Put(store.CFDefault, layout.CollKey(ns), encodeCollection(coll))
 	txn.Put(store.CFDefault, layout.SeqKey(layout.SeqColl), binary.BigEndian.AppendUint32(nil, id+1))
+	if ts != nil && c.st.LayoutLevel() < 2 {
+		// Decision A23: a binary that predates time series must refuse
+		// a store whose records it would misread, and the record must
+		// never be durable without the marker.
+		txn.Put(store.CFDefault, layout.LayoutMarkerKey, []byte(layout.LayoutMarker2))
+	}
 	if err := txn.Commit(); err != nil {
 		c.publish(c.live.Load().without(id))
 		return nil, false, err

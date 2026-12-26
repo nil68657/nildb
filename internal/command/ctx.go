@@ -33,6 +33,12 @@ type Ctx struct {
 	Watch Watcher
 	// InExec is true while the command runs as part of EXEC.
 	InExec bool
+	// State is the transaction's TxnState: a fresh one for an autocommit
+	// command, the one every queued command shares inside EXEC. The
+	// executor runs its hooks after the commit and before it touches
+	// watchers and unlocks. A Ctx a test builds by hand may leave it nil,
+	// so handlers check before using it.
+	State *TxnState
 
 	reader  store.Reader
 	held    []store.LockKey

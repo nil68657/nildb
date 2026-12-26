@@ -16,6 +16,7 @@ import (
 	"github.com/nil68657/nildb/internal/layout"
 	"github.com/nil68657/nildb/internal/resp"
 	"github.com/nil68657/nildb/internal/store"
+	"github.com/nil68657/nildb/internal/tzdb"
 )
 
 // builtinSections lists INFO's own sections in output order, with the
@@ -271,6 +272,7 @@ func (s *Server) infoServer(b *strings.Builder) {
 	field(b, "nildb_engine", s.st.Engine())
 	field(b, "nildb_engine_version", s.st.EngineVersion())
 	field(b, "nildb_go_version", runtime.Version())
+	field(b, "tzdata_version", tzdb.Version) // the IANA release that $dateTrunc and $strftime zones come from
 }
 
 // eachCmdStats visits the commands that ran, by full name.

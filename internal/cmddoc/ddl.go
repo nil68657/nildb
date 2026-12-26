@@ -19,32 +19,56 @@ var errTTL = resp.Err("ERR TTL indexes are not supported in v1")
 func nsNotFound(ns string) resp.Reply { return resp.Err("ERR ns does not exist: " + ns) }
 
 // collKeys locks an existing collection exclusively, for DOC.DROP and
-// DOC.DROPINDEX; the handler receives the collection as Ctx.Parsed.
-func (h *handlers) collKeys() command.KeysFunc {
+// DOC.DROPINDEX; the handler receives the collection as Ctx.Parsed. It
+// refuses <db>.__ts, and check (when set) may refuse the collection
+// before any lock is taken.
+func (h *handlers) collKeys(check func(*catalog.Collection) resp.Reply) command.KeysFunc {
 	return func(_ *command.KeyCtx, args [][]byte) ([]store.LockKey, any, error) {
-		coll, ok := h.cat.Resolve(string(args[1]))
+		ns := string(args[1])
+		if rep := refuseRedisNS(ns); rep != nil {
+			return nil, nil, command.Fail(rep)
+		}
+		coll, ok := h.cat.Resolve(ns)
 		if !ok {
 			return nil, nil, nil
+		}
+		if check != nil {
+			if rep := check(coll); rep != nil {
+				return nil, nil, command.Fail(rep)
+			}
 		}
 		return []store.LockKey{catalog.CollLock(coll.ID, true)}, coll, nil
 	}
 }
 
+// create is DOC.CREATE ns, or DOC.CREATE ns TIMESERIES ... (design 9.1).
 func (h *handlers) create(_ *command.Ctx, args [][]byte) resp.Reply {
-	if _, err := h.cat.Create(string(args[1])); err != nil {
-		return errReply(err)
+	ns := string(args[1])
+	if len(args) == 2 {
+		if _, err := h.cat.Create(ns); err != nil {
+			return errReply(err)
+		}
+		return resp.OK()
 	}
-	return resp.OK()
+	return h.createTimeSeries(ns, args[2:])
 }
 
 // drop is DOC.DROP ns: 1 when it dropped the collection, 0 when there was
-// none.
+// none. A time-series collection is dropped through tsstore, which stops
+// its maintenance jobs first (design 4.8).
 func (h *handlers) drop(c *command.Ctx, _ [][]byte) resp.Reply {
 	coll, _ := c.Parsed.(*catalog.Collection)
 	if coll == nil {
 		return resp.Int(0)
 	}
-	if err := h.ds.DropCollection(coll); err != nil {
+	dropDocs := func() error { return h.ds.DropCollection(coll) }
+	var err error
+	if coll.TimeSeries() != nil && h.ts != nil {
+		err = h.ts.DropCollection(coll, dropDocs)
+	} else {
+		err = dropDocs()
+	}
+	if err != nil {
 		if doc.Code(err) == catalog.CodeNamespaceNotFound {
 			return resp.Int(0)
 		}
@@ -131,9 +155,16 @@ func (h *handlers) createIndexKeys(_ *command.KeyCtx, args [][]byte) ([]store.Lo
 	if hasS2 && spec.Kind != catalog.TwoDSphere {
 		return nil, nil, command.Fail(resp.Err("ERR S2 applies to 2dsphere indexes only"))
 	}
-	coll, _, err := h.cat.Ensure(string(args[1]))
+	ns := string(args[1])
+	if rep := refuseRedisNS(ns); rep != nil {
+		return nil, nil, command.Fail(rep)
+	}
+	coll, _, err := h.cat.Ensure(ns)
 	if err != nil {
 		return nil, nil, fail(err)
+	}
+	if rep := refuseTSIndex(coll); rep != nil {
+		return nil, nil, command.Fail(rep)
 	}
 	return []store.LockKey{catalog.CollLock(coll.ID, true)}, &indexArgs{coll: coll, spec: spec}, nil
 }
@@ -189,11 +220,15 @@ func (h *handlers) createIndex(c *command.Ctx, _ [][]byte) resp.Reply {
 }
 
 // indexes is DOC.INDEXES ns: one map per index, the implicit _id_ first.
+// A time-series collection has none, not even _id_ (decision A17).
 func (h *handlers) indexes(_ *command.Ctx, args [][]byte) resp.Reply {
 	ns := string(args[1])
 	coll, ok := h.cat.Resolve(ns)
 	if !ok {
 		return nsNotFound(ns)
+	}
+	if coll.TimeSeries() != nil {
+		return resp.Array()
 	}
 	items := []resp.Reply{resp.Map(
 		resp.Str("name"), resp.Str("_id_"),
@@ -230,7 +265,8 @@ func (h *handlers) indexes(_ *command.Ctx, args [][]byte) resp.Reply {
 }
 
 // collections is DOC.COLLECTIONS [database]: every namespace, or those of
-// one database prefix, sorted.
+// one database prefix, sorted. Without a database the hidden <db>.__ts
+// collections of TS.* keys are left out; DOC.COLLECTIONS 0 lists 0.__ts.
 func (h *handlers) collections(_ *command.Ctx, args [][]byte) resp.Reply {
 	if len(args) > 2 {
 		return resp.ErrSyntax
@@ -240,9 +276,12 @@ func (h *handlers) collections(_ *command.Ctx, args [][]byte) resp.Reply {
 		prefix = string(args[1]) + "."
 	}
 	names := h.cat.List(prefix)
-	items := make([]resp.Reply, len(names))
-	for i, n := range names {
-		items[i] = resp.Str(n)
+	items := make([]resp.Reply, 0, len(names))
+	for _, n := range names {
+		if _, hidden := catalog.IsRedisNS(n); hidden && prefix == "" {
+			continue
+		}
+		items = append(items, resp.Str(n))
 	}
 	return resp.Array(items...)
 }
@@ -256,6 +295,9 @@ func (h *handlers) stats(c *command.Ctx, args [][]byte) resp.Reply {
 	coll, ok := h.cat.Resolve(ns)
 	if !ok {
 		return nsNotFound(ns)
+	}
+	if coll.TimeSeries() != nil {
+		return h.tsStats(c, coll)
 	}
 	count, err := catalog.CountAt(c.Reader(), coll)
 	if err != nil {

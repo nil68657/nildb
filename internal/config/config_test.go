@@ -48,10 +48,31 @@ func TestDefault(t *testing.T) {
 		{"RocksStats", c.RocksStats, false},
 		{"EnableDebugCommands", c.EnableDebugCommands, false},
 		{"ReadOnly", c.ReadOnly, ""},
+		{"ShutdownTimeout", c.ShutdownTimeout, 30 * time.Second},
 		{"BlockCacheBytes", c.BlockCacheBytes(), int64(512 << 20)},
 		{"AnalyticsCacheBytes", c.AnalyticsCacheBytes(), int64(64 << 20)},
 		{"WriteBufferBytes", c.WriteBufferBytes(), int64(256 << 20)},
 		{"BgIOBytesPerSec", c.BgIOBytesPerSec(), int64(200 << 20)},
+		{"RateLimiterMode", c.RateLimiterMode, "all-io"},
+		{"RateLimiterAutoTune", c.RateLimiterAutoTune, false},
+		{"ManualWALFlush", c.ManualWALFlush, false},
+		{"TSScanIOLow", c.TSScanIOLow, false},
+		{"TSCacheMB", c.TSCacheMB, 256},
+		{"TSSealInterval", c.TSSealInterval, 10 * time.Second},
+		{"TSSealGrace", c.TSSealGrace, 60 * time.Second},
+		{"TSSealIdle", c.TSSealIdle, 30 * time.Second},
+		{"TSSealMemMB", c.TSSealMemMB, 512},
+		{"TSAggWorkers", c.TSAggWorkers, 4},
+		{"TSMRangeMaxConcurrent", c.TSMRangeMaxConcurrent, 4},
+		{"TSMRangeQueueWait", c.TSMRangeQueueWait, time.Second},
+		{"TSRetentionInterval", c.TSRetentionInterval, 60 * time.Second},
+		{"TSSweepInterval", c.TSSweepInterval, 10 * time.Minute},
+		{"TSDuplicatePolicy", c.TSDuplicatePolicy, "block"},
+		{"TSRetentionPolicy", c.TSRetentionPolicy, int64(0)},
+		{"TSChunkSizeBytes", c.TSChunkSizeBytes, int64(4096)},
+		{"TSEncoding", c.TSEncoding, "compressed"},
+		{"TSIgnoreMaxTimeDiff", c.TSIgnoreMaxTimeDiff, int64(0)},
+		{"TSIgnoreMaxValDiff", c.TSIgnoreMaxValDiff, 0.0},
 	}
 	for _, ch := range checks {
 		if ch.got != ch.want {
@@ -66,6 +87,81 @@ func TestDefault(t *testing.T) {
 		k.GeoQueryMaxCells != c.GeoQueryMaxCells || k.DocAggMem != c.DocAggMem {
 		t.Errorf("Knobs() = %+v does not match the fields", k)
 	}
+	if k.TSScanIOLow != c.TSScanIOLow || k.TSCacheMB != c.TSCacheMB || k.TSSealInterval != c.TSSealInterval ||
+		k.TSSealGrace != c.TSSealGrace || k.TSSealIdle != c.TSSealIdle || k.TSSealMemMB != c.TSSealMemMB ||
+		k.TSAggWorkers != c.TSAggWorkers ||
+		k.TSMRangeMaxConcurrent != c.TSMRangeMaxConcurrent || k.TSMRangeQueueWait != c.TSMRangeQueueWait ||
+		k.TSRetentionInterval != c.TSRetentionInterval || k.TSSweepInterval != c.TSSweepInterval ||
+		k.TSDuplicatePolicy != c.TSDuplicatePolicy || k.TSRetentionPolicy != c.TSRetentionPolicy ||
+		k.TSChunkSizeBytes != c.TSChunkSizeBytes || k.TSEncoding != c.TSEncoding ||
+		k.TSIgnoreMaxTimeDiff != c.TSIgnoreMaxTimeDiff || k.TSIgnoreMaxValDiff != c.TSIgnoreMaxValDiff {
+		t.Errorf("Knobs() = %+v does not match the time-series fields", k)
+	}
+}
+
+// TestParseTSKnobs sets every write-path and time-series flag to a value
+// other than its default.
+func TestParseTSKnobs(t *testing.T) {
+	c, err := Parse([]string{
+		"--rate-limiter-mode", "Writes-Only", "--rate-limiter-auto-tune=yes", "--manual-wal-flush", "--fsync", "no",
+		"--ts-scan-io-low=yes", "--ts-cache-mb", "64", "--ts-seal-interval", "500ms", "--ts-seal-grace", "2m",
+		"--ts-seal-idle", "0", "--ts-seal-mem-mb", "48", "--ts-agg-workers", "8", "--ts-mrange-max-concurrent", "2",
+		"--ts-mrange-queue-wait", "250ms",
+		"--ts-retention-interval", "5", "--ts-sweep-interval", "1h", "--ts-duplicate-policy", "LAST",
+		"--ts-retention-policy", "86400000", "--ts-chunk-size-bytes", "128", "--ts-encoding", "uncompressed",
+		"--ts-ignore-max-time-diff", "10", "--ts-ignore-max-val-diff", "0.5",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.RateLimiterMode != RateLimiterWritesOnly || !c.RateLimiterAutoTune || !c.ManualWALFlush || c.Fsync != FsyncNo {
+		t.Errorf("write-path flags: mode %q, auto-tune %v, manual WAL flush %v, fsync %q",
+			c.RateLimiterMode, c.RateLimiterAutoTune, c.ManualWALFlush, c.Fsync)
+	}
+	want := Knobs{
+		TSScanIOLow: true, TSCacheMB: 64, TSSealInterval: 500 * time.Millisecond, TSSealGrace: 2 * time.Minute,
+		TSSealIdle: 0, TSSealMemMB: 48, TSAggWorkers: 8, TSMRangeMaxConcurrent: 2, TSMRangeQueueWait: 250 * time.Millisecond,
+		TSRetentionInterval: 5 * time.Second, TSSweepInterval: time.Hour, TSDuplicatePolicy: "last",
+		TSRetentionPolicy: 86_400_000, TSChunkSizeBytes: 128, TSEncoding: "uncompressed",
+		TSIgnoreMaxTimeDiff: 10, TSIgnoreMaxValDiff: 0.5,
+	}
+	got := c.Knobs()
+	got.LeaseTTL, got.AnalyticsMaxConcurrent, got.AnalyticsQueueTimeout, got.AnalyticsReadBPS = 0, 0, 0, 0
+	got.AnalyticsMaxRows, got.AnalyticsGroupMem, got.DocAggMem, got.GeoQueryMaxCells = 0, 0, 0, 0
+	got.SetOpMaxMembers, got.MultiQueueMax = 0, 0
+	if got != want {
+		t.Errorf("time-series knobs = %+v\nwant %+v", got, want)
+	}
+}
+
+// TestDebugClock checks that --enable-debug-commands gives the server an
+// adjustable clock, which ClockFunc hands the store too.
+func TestDebugClock(t *testing.T) {
+	c, err := Parse([]string{"--enable-debug-commands"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	oc, ok := c.Clock.(*OffsetClock)
+	if !ok {
+		t.Fatalf("Clock with --enable-debug-commands = %T, want *OffsetClock", c.Clock)
+	}
+	storeClock := c.ClockFunc()
+	oc.Advance(time.Hour)
+	if d := storeClock().Sub(time.Now()); d < 59*time.Minute {
+		t.Errorf("ClockFunc after Advance(1h) is %v ahead", d)
+	}
+	if d := c.Now().Sub(time.Now()); d < 59*time.Minute {
+		t.Errorf("Now after Advance(1h) is %v ahead", d)
+	}
+	for _, args := range [][]string{nil, {"--enable-debug-commands=no"}} {
+		c, err := Parse(args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := c.Clock.(SystemClock); !ok {
+			t.Errorf("Parse(%q) Clock = %T, want SystemClock", args, c.Clock)
+		}
+	}
 }
 
 func TestParseFlags(t *testing.T) {
@@ -74,7 +170,7 @@ func TestParseFlags(t *testing.T) {
 		"--databases", "16", "--redis-version", "7.2.4", "--block-cache-mb", "1024", "--max-snapshots", "8",
 		"--lease-ttl", "90", "--lease-max", "15m", "--analytics-max-concurrent", "4",
 		"--analytics-read-bps", "64mb", "--analytics-queue-timeout", "1500ms",
-		"--rocks-stats", "--enable-debug-commands=yes", "--readonly", "/tmp/ckpt",
+		"--rocks-stats", "--enable-debug-commands=yes", "--readonly", "/tmp/ckpt", "--shutdown-timeout", "1m",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -83,8 +179,9 @@ func TestParseFlags(t *testing.T) {
 		c.RedisVersion != "7.2.4" || c.BlockCacheMB != 1024 || c.MaxSnapshots != 8 {
 		t.Errorf("string and int flags: %+v", c)
 	}
-	if c.LeaseTTL != 90*time.Second || c.LeaseMax != 15*time.Minute || c.AnalyticsQueueTimeout != 1500*time.Millisecond {
-		t.Errorf("durations: ttl %v max %v queue %v", c.LeaseTTL, c.LeaseMax, c.AnalyticsQueueTimeout)
+	if c.LeaseTTL != 90*time.Second || c.LeaseMax != 15*time.Minute || c.AnalyticsQueueTimeout != 1500*time.Millisecond ||
+		c.ShutdownTimeout != time.Minute {
+		t.Errorf("durations: ttl %v max %v queue %v shutdown %v", c.LeaseTTL, c.LeaseMax, c.AnalyticsQueueTimeout, c.ShutdownTimeout)
 	}
 	if c.AnalyticsMaxConcurrent != 4 || c.AnalyticsReadBPS != 64<<20 {
 		t.Errorf("analytics: %d %d", c.AnalyticsMaxConcurrent, c.AnalyticsReadBPS)
@@ -116,6 +213,24 @@ func TestParseErrors(t *testing.T) {
 		{[]string{"--rocks-stats=maybe"}, "'yes' or 'no'"},
 		{[]string{"--dir", "", "--readonly", ""}, "dir: must not be empty"},
 		{[]string{"--config", "/nonexistent/nildb.conf"}, "no such file"},
+		{[]string{"--rate-limiter-mode", "all"}, "must be one of the following: all-io, writes-only, reads-only"},
+		{[]string{"--manual-wal-flush", "--fsync", "always"}, "manual-wal-flush: needs fsync everysec or no"},
+		{[]string{"--manual-wal-flush", "--engine", "lsm"}, "manual-wal-flush: RocksDB's manual_wal_flush; engine lsm has none"},
+		{[]string{"--manual-wal-flush", "--engine", "btree"}, "engine btree has none"},
+		{[]string{"--manual-wal-flush", "--engine", "pgheap"}, "engine pgheap has none"},
+		{[]string{"--ts-chunk-size-bytes", "100"}, "argument must be a multiple of 8"},
+		{[]string{"--ts-chunk-size-bytes", "40"}, "between 48 and 1048576"},
+		{[]string{"--ts-ignore-max-val-diff", "-1"}, "argument must be a number no less than 0"},
+		{[]string{"--ts-ignore-max-val-diff", "NaN"}, "argument must be a number no less than 0"},
+		{[]string{"--ts-ignore-max-val-diff", "inf"}, "argument must be a number no less than 0"},
+		{[]string{"--ts-duplicate-policy", "keep"}, "one of the following: block, first, last, min, max, sum"},
+		{[]string{"--ts-encoding", "gorilla"}, "one of the following: compressed, uncompressed"},
+		{[]string{"--ts-cache-mb", "0"}, "between 1 and 1048576"},
+		{[]string{"--ts-seal-interval", "0"}, "between 1ms and 86400"},
+		{[]string{"--ts-scan-io-low=sometimes"}, "'yes' or 'no'"},
+		{[]string{"--ts-seal-mem-mb", "0"}, "ts-seal-mem-mb: argument must be between 1 and 1048576"},
+		{[]string{"--shutdown-timeout", "0"}, "shutdown-timeout: argument must be between 1 and 86400"},
+		{[]string{"--shutdown-timeout", "soon"}, "whole seconds or a duration"},
 	}
 	for _, c := range cases {
 		_, err := Parse(c.args)
@@ -197,6 +312,16 @@ func TestValidate(t *testing.T) {
 		{func(c *Config) { c.MultiQueueMax = 0 }, "multi-queue-max"},
 		{func(c *Config) { c.WriteBufferMB = 0 }, "write-buffer-mb"},
 		{func(c *Config) { c.Clock = nil }, "clock: must not be nil"},
+		{func(c *Config) { c.RateLimiterMode = "All-IO" }, `rate-limiter-mode: must be one of all-io, writes-only, reads-only, got "All-IO"`},
+		{func(c *Config) { c.ManualWALFlush, c.Fsync = true, FsyncAlways }, "manual-wal-flush: needs fsync everysec or no"},
+		{func(c *Config) { c.ManualWALFlush, c.Engine = true, EngineBTree }, "manual-wal-flush: RocksDB's manual_wal_flush; engine btree has none"},
+		{func(c *Config) { c.TSChunkSizeBytes = 100 }, "ts-chunk-size-bytes: must be a multiple of 8, got 100"},
+		{func(c *Config) { c.TSIgnoreMaxValDiff = -1 }, "ts-ignore-max-val-diff: must be a number no less than 0, got -1"},
+		{func(c *Config) { c.TSDuplicatePolicy = "BLOCK" }, "ts-duplicate-policy: must be one of"},
+		{func(c *Config) { c.TSAggWorkers = 0 }, "ts-agg-workers"},
+		{func(c *Config) { c.TSSealGrace = -time.Second }, "ts-seal-grace"},
+		{func(c *Config) { c.TSSealMemMB = 0 }, "ts-seal-mem-mb: must be between 1 and 1048576, got 0"},
+		{func(c *Config) { c.ShutdownTimeout = 500 * time.Millisecond }, "shutdown-timeout: must be between 1 and 86400, got 500ms"},
 	}
 	for _, tc := range cases {
 		c := Default()
@@ -233,6 +358,26 @@ func TestSetRoundTrips(t *testing.T) {
 		{"nildb.geo-query-max-cells", "32", "32", func(k Knobs) any { return k.GeoQueryMaxCells }, 32},
 		{"nildb.setop-max-members", "10", "10", func(k Knobs) any { return k.SetOpMaxMembers }, 10},
 		{"NILDB.Multi-Queue-Max", "7", "7", func(k Knobs) any { return k.MultiQueueMax }, 7},
+		{"nildb.ts-scan-io-low", "yes", "yes", func(k Knobs) any { return k.TSScanIOLow }, true},
+		{"nildb.ts-scan-io-low", "no", "no", func(k Knobs) any { return k.TSScanIOLow }, false},
+		{"nildb.ts-cache-mb", "1", "1", func(k Knobs) any { return k.TSCacheMB }, 1},
+		{"nildb.ts-seal-interval", "500ms", "500ms", func(k Knobs) any { return k.TSSealInterval }, 500 * time.Millisecond},
+		{"nildb.ts-seal-grace", "0", "0", func(k Knobs) any { return k.TSSealGrace }, time.Duration(0)},
+		{"nildb.ts-seal-idle", "2m", "120", func(k Knobs) any { return k.TSSealIdle }, 2 * time.Minute},
+		{"nildb.ts-seal-mem-mb", "64", "64", func(k Knobs) any { return k.TSSealMemMB }, 64},
+		{"nildb.ts-agg-workers", "16", "16", func(k Knobs) any { return k.TSAggWorkers }, 16},
+		{"nildb.ts-mrange-max-concurrent", "1", "1", func(k Knobs) any { return k.TSMRangeMaxConcurrent }, 1},
+		{"nildb.ts-mrange-queue-wait", "0", "0", func(k Knobs) any { return k.TSMRangeQueueWait }, time.Duration(0)},
+		{"nildb.ts-retention-interval", "1s", "1", func(k Knobs) any { return k.TSRetentionInterval }, time.Second},
+		{"nildb.ts-sweep-interval", "30", "30", func(k Knobs) any { return k.TSSweepInterval }, 30 * time.Second},
+		{"nildb.ts-duplicate-policy", "SUM", "sum", func(k Knobs) any { return k.TSDuplicatePolicy }, "sum"},
+		{"nildb.ts-retention-policy", "3600000", "3600000", func(k Knobs) any { return k.TSRetentionPolicy }, int64(3_600_000)},
+		{"nildb.ts-chunk-size-bytes", "1048576", "1048576", func(k Knobs) any { return k.TSChunkSizeBytes }, int64(1 << 20)},
+		{"nildb.ts-encoding", "UNCOMPRESSED", "uncompressed", func(k Knobs) any { return k.TSEncoding }, "uncompressed"},
+		{"nildb.ts-ignore-max-time-diff", "5", "5", func(k Knobs) any { return k.TSIgnoreMaxTimeDiff }, int64(5)},
+		{"nildb.ts-ignore-max-val-diff", "0.25", "0.25", func(k Knobs) any { return k.TSIgnoreMaxValDiff }, 0.25},
+		{"nildb.ts-ignore-max-val-diff", "-0", "0", func(k Knobs) any { return k.TSIgnoreMaxValDiff }, 0.0},
+		{"nildb.ts-ignore-max-val-diff", "1e300", "1e+300", func(k Knobs) any { return k.TSIgnoreMaxValDiff }, 1e300},
 	}
 	for _, tc := range cases {
 		c := Default()
@@ -278,6 +423,19 @@ func TestSetErrors(t *testing.T) {
 		{"nildb.lease-ttl", "601", nil, "argument must not exceed lease-max (600)"},
 		{"nildb.lease-ttl", "-1s", nil, "argument must be between 1 and 86400 inclusive"},
 		{"nildb.geo-query-max-cells", "1001", nil, "argument must be between 1 and 1000 inclusive"},
+		{"nildb.rate-limiter-mode", "writes-only", ErrImmutable, ""},
+		{"nildb.rate-limiter-auto-tune", "no", ErrImmutable, ""},
+		{"nildb.manual-wal-flush", "yes", ErrImmutable, ""},
+		{"nildb.shutdown-timeout", "10", ErrImmutable, ""},
+		{"nildb.ts-seal-mem-mb", "0", nil, "argument must be between 1 and 1048576 inclusive"},
+		{"nildb.ts-seal-mem-mb", "1gb", nil, "argument couldn't be parsed into an integer"},
+		{"nildb.ts-chunk-size-bytes", "100", nil, "argument must be a multiple of 8"},
+		{"nildb.ts-chunk-size-bytes", "2097152", nil, "argument must be between 48 and 1048576 inclusive"},
+		{"nildb.ts-ignore-max-val-diff", "-1", nil, "argument must be a number no less than 0"},
+		{"nildb.ts-ignore-max-val-diff", "lots", nil, "argument must be a number no less than 0"},
+		{"nildb.ts-duplicate-policy", "none", nil, "argument(s) must be one of the following: block, first, last, min, max, sum"},
+		{"nildb.ts-scan-io-low", "maybe", nil, "argument must be 'yes' or 'no'"},
+		{"nildb.ts-seal-interval", "0", nil, "argument must be between 1ms and 86400 inclusive"},
 	}
 	for _, tc := range cases {
 		err := c.Set(tc.name, tc.value)
@@ -301,19 +459,66 @@ func TestSetErrors(t *testing.T) {
 func TestGetAndNames(t *testing.T) {
 	c := Default()
 	for name, want := range map[string]string{
-		"nildb.dir":                   "./data",
-		"nildb.fsync":                 "everysec",
-		"nildb.databases":             "16",
-		"nildb.redis-version":         "7.2.0",
-		"nildb.lease-ttl":             "60",
-		"nildb.analytics-read-bps":    "268435456",
-		"nildb.rocks-stats":           "no",
-		"nildb.readonly":              "",
-		"NILDB.BLOCK-CACHE-MB":        "512",
-		"nildb.enable-debug-commands": "no",
+		"nildb.dir":                    "./data",
+		"nildb.fsync":                  "everysec",
+		"nildb.databases":              "16",
+		"nildb.redis-version":          "7.2.0",
+		"nildb.lease-ttl":              "60",
+		"nildb.analytics-read-bps":     "268435456",
+		"nildb.rocks-stats":            "no",
+		"nildb.readonly":               "",
+		"NILDB.BLOCK-CACHE-MB":         "512",
+		"nildb.enable-debug-commands":  "no",
+		"nildb.rate-limiter-mode":      "all-io",
+		"nildb.rate-limiter-auto-tune": "no",
+		"nildb.manual-wal-flush":       "no",
+		"nildb.shutdown-timeout":       "30",
 	} {
 		if got, ok := c.Get(name); !ok || got != want {
 			t.Errorf("Get(%s) = %q, %v; want %q", name, got, ok, want)
+		}
+	}
+	// CONFIG GET nildb.ts-* lists these, with these defaults.
+	tsDefaults := map[string]string{
+		"nildb.ts-scan-io-low":           "no",
+		"nildb.ts-cache-mb":              "256",
+		"nildb.ts-seal-interval":         "10",
+		"nildb.ts-seal-grace":            "60",
+		"nildb.ts-seal-idle":             "30",
+		"nildb.ts-seal-mem-mb":           "512",
+		"nildb.ts-agg-workers":           "4",
+		"nildb.ts-mrange-max-concurrent": "4",
+		"nildb.ts-mrange-queue-wait":     "1",
+		"nildb.ts-retention-interval":    "60",
+		"nildb.ts-sweep-interval":        "600",
+		"nildb.ts-duplicate-policy":      "block",
+		"nildb.ts-retention-policy":      "0",
+		"nildb.ts-chunk-size-bytes":      "4096",
+		"nildb.ts-encoding":              "compressed",
+		"nildb.ts-ignore-max-time-diff":  "0",
+		"nildb.ts-ignore-max-val-diff":   "0",
+	}
+	var tsNames []string
+	for _, n := range KnobNames() {
+		if strings.HasPrefix(n, "nildb.ts-") {
+			tsNames = append(tsNames, n)
+		}
+	}
+	if len(tsNames) != len(tsDefaults) {
+		t.Errorf("KnobNames has %d nildb.ts-* names %v, want %d", len(tsNames), tsNames, len(tsDefaults))
+	}
+	for _, n := range tsNames {
+		want, known := tsDefaults[n]
+		if got, ok := c.Get(n); !known || !ok || got != want {
+			t.Errorf("Get(%s) = %q, %v; want %q (known %v)", n, got, ok, want, known)
+		}
+		if !Mutable(n) {
+			t.Errorf("%s is not a runtime knob", n)
+		}
+	}
+	for _, n := range []string{"nildb.rate-limiter-mode", "nildb.rate-limiter-auto-tune", "nildb.manual-wal-flush", "nildb.shutdown-timeout"} {
+		if Mutable(n) {
+			t.Errorf("%s is a runtime knob; it only applies at open", n)
 		}
 	}
 	for _, name := range []string{"nildb.requirepass", "nildb.config", "dir", "nildb.", "", "nildb.nope"} {
@@ -361,17 +566,33 @@ func TestConcurrentSet(t *testing.T) {
 				default:
 				}
 				k := c.Knobs()
-				if k.AnalyticsMaxConcurrent < 1 || k.MultiQueueMax < 1 {
+				if k.AnalyticsMaxConcurrent < 1 || k.MultiQueueMax < 1 || k.TSDuplicatePolicy == "" || k.TSIgnoreMaxValDiff < 0 ||
+					k.TSSealMemMB < 1 {
 					t.Error("read a value Set never wrote")
 					return
 				}
 				c.Get("nildb.analytics-read-bps")
+				c.Get("nildb.ts-duplicate-policy")
+				c.Get("nildb.ts-scan-io-low")
+				c.Get("nildb.ts-seal-mem-mb")
 			}
 		}()
 	}
 	for i := range 2000 {
 		n := i%100 + 1
 		if err := c.Set("nildb.analytics-max-concurrent", strconv.Itoa(n%1024+1)); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Set("nildb.ts-duplicate-policy", []string{"block", "first", "last"}[i%3]); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Set("nildb.ts-scan-io-low", []string{"yes", "no"}[i%2]); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Set("nildb.ts-seal-mem-mb", strconv.Itoa(n)); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Set("nildb.ts-ignore-max-val-diff", strconv.Itoa(n)); err != nil {
 			t.Fatal(err)
 		}
 		if err := c.Set("nildb.multi-queue-max", strconv.Itoa(n)); err != nil {
@@ -461,9 +682,35 @@ func TestUsage(t *testing.T) {
 	out := buf.String()
 	for _, want := range []string{"-dir", "-addr", "-requirepass", "-fsync", "-block-cache-mb", "-databases", "-redis-version",
 		"-max-snapshots", "-lease-ttl", "-analytics-max-concurrent", "-analytics-read-bps", "-rocks-stats",
-		"-enable-debug-commands", "-readonly", "-config", "(default 512)", "(default everysec)"} {
+		"-enable-debug-commands", "-readonly", "-config", "(default 512)", "(default everysec)",
+		"-rate-limiter-mode", "-rate-limiter-auto-tune", "-manual-wal-flush", "-ts-cache-mb", "-ts-ignore-max-val-diff",
+		"(default all-io)", "(default block)", "-ts-seal-mem-mb", "-shutdown-timeout"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("Usage lacks %q", want)
 		}
+	}
+	// The two defaults phase 2 changed and the two knobs it added.
+	for name, def := range map[string]string{
+		"rate-limiter-auto-tune": "no", "ts-scan-io-low": "no", "ts-seal-mem-mb": "512", "shutdown-timeout": "30",
+	} {
+		if e := usageEntry(out, name); !strings.HasSuffix(e, "(default "+def+")") {
+			t.Errorf("Usage entry of -%s = %q, want it to end in (default %s)", name, e, def)
+		}
+	}
+}
+
+// usageEntry returns the text Usage prints for one flag, from its name to
+// the next flag, trimmed; empty when the flag is missing.
+func usageEntry(out, name string) string {
+	for rest := out; ; {
+		_, after, ok := strings.Cut(rest, "\n  -"+name)
+		if !ok {
+			return ""
+		}
+		if after == "" || after[0] == ' ' || after[0] == '\n' {
+			entry, _, _ := strings.Cut(after, "\n  -")
+			return strings.TrimSpace(entry)
+		}
+		rest = after // a longer flag name that starts with name
 	}
 }
