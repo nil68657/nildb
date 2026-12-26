@@ -4,10 +4,8 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
-	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/nil68657/nildb/internal/doc"
@@ -15,11 +13,13 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
-// Aggregation expressions, the surface scope-v1.md fixes for v1: field
+// Aggregation expressions: the surface scope-v1.md fixes for v1 (field
 // paths, literals, $$ROOT, $$CURRENT and $$REMOVE, $literal, arithmetic
 // ($add $subtract $multiply $divide $mod), comparisons ($eq $ne $gt $gte
 // $lt $lte), $and $or $not, $cond, $ifNull, $concat, $toLower, $toUpper,
-// $size, $year, $month, $dayOfMonth. Any other operator fails at compile
+// $size, $year, $month, $dayOfMonth) plus the date operators, $switch,
+// $strftime and $$NOW of design section 6.1 (expr_date.go,
+// expr_switch.go, expr_strftime.go). Any other operator fails at compile
 // time with "unsupported expression operator '<op>' in v1".
 //
 // Semantics follow MongoDB's: null, undefined and a missing field make
@@ -49,19 +49,22 @@ func unsupportedOp(op string) error {
 	return exprErr(168, "unsupported expression operator '%s' in v1", op)
 }
 
-// CompileExpr compiles one aggregation expression.
-func CompileExpr(v bson.RawValue) (Expr, error) { return compileExpr(v) }
+// CompileExpr compiles one aggregation expression outside a pipeline;
+// $$NOW is the time of the call.
+func CompileExpr(v bson.RawValue) (Expr, error) {
+	return compileExpr(v, &compileCtx{now: time.Now()})
+}
 
 // Eval evaluates e against the document root.
 func Eval(e Expr, root bson.Raw) (bson.RawValue, error) { return e.eval(root) }
 
-func compileExpr(v bson.RawValue) (Expr, error) {
+func compileExpr(v bson.RawValue, cc *compileCtx) (Expr, error) {
 	switch v.Type {
 	case bson.TypeString:
 		s, _ := strOf(v)
 		switch {
 		case strings.HasPrefix(s, "$$"):
-			return compileVar(s[2:])
+			return compileVar(s[2:], cc)
 		case strings.HasPrefix(s, "$"):
 			parts, err := fieldPath(s[1:])
 			if err != nil {
@@ -71,11 +74,11 @@ func compileExpr(v bson.RawValue) (Expr, error) {
 		}
 		return constExpr{v}, nil
 	case bson.TypeEmbeddedDocument:
-		return compileObject(v.Value)
+		return compileObject(v.Value, cc)
 	case bson.TypeArray:
 		var a arrayExpr
 		for _, el := range arrayValues(v.Value) {
-			e, err := compileExpr(el)
+			e, err := compileExpr(el, cc)
 			if err != nil {
 				return nil, err
 			}
@@ -102,9 +105,16 @@ func fieldPath(p string) ([]string, error) {
 	return parts, nil
 }
 
-func compileVar(s string) (Expr, error) {
+func compileVar(s string, cc *compileCtx) (Expr, error) {
 	name, rest, _ := strings.Cut(s, ".")
 	switch name {
+	case "NOW":
+		// The command's time, one value for every stage (MongoDB's
+		// aggregation-variables page). A path into a date is missing.
+		if rest != "" {
+			return constExpr{}, nil
+		}
+		return constExpr{dateV(cc.now.UnixMilli())}, nil
 	case "ROOT", "CURRENT":
 		if rest == "" {
 			return pathExpr{}, nil
@@ -120,7 +130,7 @@ func compileVar(s string) (Expr, error) {
 	return nil, exprErr(17276, "Use of undefined variable: %s", name)
 }
 
-func compileObject(d []byte) (Expr, error) {
+func compileObject(d []byte, cc *compileCtx) (Expr, error) {
 	it := iterDoc(d)
 	first, ok := it.next()
 	if !ok {
@@ -137,7 +147,7 @@ func compileObject(d []byte) (Expr, error) {
 		if n > 1 {
 			return nil, exprErr(15983, "an expression specification must contain exactly one field, the name of the expression. Found %d fields", n)
 		}
-		return compileOperator(string(first.name), first.value())
+		return compileOperator(string(first.name), first.value(), cc)
 	}
 	var obj objectExpr
 	it = iterDoc(d)
@@ -149,7 +159,7 @@ func compileObject(d []byte) (Expr, error) {
 		case strings.Contains(name, "."):
 			return nil, exprErr(16412, "FieldPath field names may not contain '.'.")
 		}
-		ex, err := compileExpr(e.value())
+		ex, err := compileExpr(e.value(), cc)
 		if err != nil {
 			return nil, err
 		}
@@ -168,11 +178,11 @@ func opArgs(v bson.RawValue) []bson.RawValue {
 	return []bson.RawValue{v}
 }
 
-func compileArgs(v bson.RawValue) ([]Expr, error) {
+func compileArgs(v bson.RawValue, cc *compileCtx) ([]Expr, error) {
 	vals := opArgs(v)
 	out := make([]Expr, len(vals))
 	for i, a := range vals {
-		e, err := compileExpr(a)
+		e, err := compileExpr(a, cc)
 		if err != nil {
 			return nil, err
 		}
@@ -188,16 +198,29 @@ func arity(op string, args []Expr, n int) error {
 	return nil
 }
 
-func compileOperator(op string, arg bson.RawValue) (Expr, error) {
+func compileOperator(op string, arg bson.RawValue, cc *compileCtx) (Expr, error) {
 	switch op {
 	case "$literal":
 		return constExpr{arg}, nil
 	case "$cond":
-		return compileCond(arg)
-	case "$year", "$month", "$dayOfMonth":
-		return compileDatePart(op, arg)
+		return compileCond(arg, cc)
+	case "$switch":
+		return compileSwitch(arg, cc)
+	case "$year", "$month", "$dayOfMonth", "$hour", "$minute", "$second", "$millisecond",
+		"$dayOfWeek", "$dayOfYear", "$week", "$isoWeek", "$isoWeekYear", "$isoDayOfWeek":
+		return compileDatePart(op, arg, cc)
+	case "$dateTrunc":
+		return compileDateTrunc(arg, cc)
+	case "$dateAdd", "$dateSubtract":
+		return compileDateAdd(op, arg, cc)
+	case "$dateDiff":
+		return compileDateDiff(arg, cc)
+	case "$dateToString":
+		return compileDateToString(arg, cc)
+	case "$strftime":
+		return compileStrftime(arg, cc)
 	}
-	args, err := compileArgs(arg)
+	args, err := compileArgs(arg, cc)
 	if err != nil {
 		return nil, err
 	}
@@ -239,6 +262,8 @@ func compileOperator(op string, arg bson.RawValue) (Expr, error) {
 		return fixed(1, func(v []bson.RawValue) (bson.RawValue, error) { return caseMap(v[0], true) })
 	case "$size":
 		return fixed(1, evalSize)
+	case "$toDate":
+		return fixed(1, evalToDate)
 	}
 	return nil, unsupportedOp(op)
 }
@@ -379,13 +404,13 @@ func (e condExpr) eval(root bson.Raw) (bson.RawValue, error) {
 }
 
 // compileCond accepts [if, then, else] and {if, then, else}.
-func compileCond(arg bson.RawValue) (Expr, error) {
+func compileCond(arg bson.RawValue, cc *compileCtx) (Expr, error) {
 	if arg.Type == bson.TypeEmbeddedDocument {
 		if first, ok := lookupFirst(arg.Value); ok && !strings.HasPrefix(first, "$") {
 			var c condExpr
 			it := iterDoc(arg.Value)
 			for e, ok := it.next(); ok; e, ok = it.next() {
-				ex, err := compileExpr(e.value())
+				ex, err := compileExpr(e.value(), cc)
 				if err != nil {
 					return nil, err
 				}
@@ -411,7 +436,7 @@ func compileCond(arg bson.RawValue) (Expr, error) {
 			return c, nil
 		}
 	}
-	args, err := compileArgs(arg)
+	args, err := compileArgs(arg, cc)
 	if err != nil {
 		return nil, err
 	}
@@ -703,124 +728,6 @@ func evalSize(v []bson.RawValue) (bson.RawValue, error) {
 		n++
 	}
 	return i32(int32(n)), nil
-}
-
-// datePartExpr is $year, $month or $dayOfMonth of a date, a timestamp or an
-// ObjectId's creation time, in UTC or the given timezone.
-type datePartExpr struct {
-	op   string
-	date Expr
-	tz   Expr // nil for UTC
-}
-
-func compileDatePart(op string, arg bson.RawValue) (Expr, error) {
-	e := datePartExpr{op: op}
-	if arg.Type == bson.TypeEmbeddedDocument {
-		if first, ok := lookupFirst(arg.Value); ok && !strings.HasPrefix(first, "$") {
-			it := iterDoc(arg.Value)
-			for f, ok := it.next(); ok; f, ok = it.next() {
-				ex, err := compileExpr(f.value())
-				if err != nil {
-					return nil, err
-				}
-				switch string(f.name) {
-				case "date":
-					e.date = ex
-				case "timezone":
-					e.tz = ex
-				default:
-					return nil, exprErr(40535, "unrecognized option to %s: \"%s\"", op, f.name)
-				}
-			}
-			if e.date == nil {
-				return nil, exprErr(40539, "missing 'date' argument to %s", op)
-			}
-			return e, nil
-		}
-	}
-	args, err := compileArgs(arg)
-	if err != nil {
-		return nil, err
-	}
-	if err := arity(op, args, 1); err != nil {
-		return nil, err
-	}
-	e.date = args[0]
-	return e, nil
-}
-
-func (e datePartExpr) eval(root bson.Raw) (bson.RawValue, error) {
-	v, err := e.date.eval(root)
-	if err != nil || nullArg(v) {
-		return nullV, err
-	}
-	var ms int64
-	switch v.Type {
-	case bson.TypeDateTime:
-		ms = dateMS(v)
-	case bson.TypeTimestamp:
-		ms = int64(binary.LittleEndian.Uint64(v.Value)>>32) * 1000
-	case bson.TypeObjectID:
-		ms = int64(binary.BigEndian.Uint32(v.Value)) * 1000
-	default:
-		return bson.RawValue{}, exprErr(16006, "can't convert from BSON type %s to Date", typeName(v.Type))
-	}
-	loc := time.UTC
-	if e.tz != nil {
-		tv, err := e.tz.eval(root)
-		if err != nil || nullArg(tv) {
-			return nullV, err
-		}
-		s, ok := strOf(tv)
-		if !ok {
-			return bson.RawValue{}, exprErr(40517, "timezone must evaluate to a string, found %s", typeName(tv.Type))
-		}
-		if loc, err = timezone(s); err != nil {
-			return bson.RawValue{}, err
-		}
-	}
-	t := time.UnixMilli(ms).In(loc)
-	switch e.op {
-	case "$year":
-		return i32(int32(t.Year())), nil
-	case "$month":
-		return i32(int32(t.Month())), nil
-	}
-	return i32(int32(t.Day())), nil
-}
-
-var (
-	tzOffset = regexp.MustCompile(`^([+-])(\d{2}):?(\d{2})?$`)
-	tzMu     sync.Mutex
-	tzCache  = map[string]*time.Location{}
-)
-
-// timezone resolves an Olson name or a UTC offset (+HH, +HHMM, +HH:MM).
-func timezone(s string) (*time.Location, error) {
-	tzMu.Lock()
-	loc, ok := tzCache[s]
-	tzMu.Unlock()
-	if ok {
-		return loc, nil
-	}
-	if m := tzOffset.FindStringSubmatch(s); m != nil {
-		h, _ := strconv.Atoi(m[2])
-		mins, _ := strconv.Atoi(m[3])
-		secs := (h*60 + mins) * 60
-		if m[1] == "-" {
-			secs = -secs
-		}
-		loc = time.FixedZone(s, secs)
-	} else {
-		var err error
-		if loc, err = time.LoadLocation(s); err != nil || s == "" || s == "Local" {
-			return nil, exprErr(40485, "unrecognized time zone identifier: \"%s\"", s)
-		}
-	}
-	tzMu.Lock()
-	tzCache[s] = loc
-	tzMu.Unlock()
-	return loc, nil
 }
 
 // aggPath evaluates a field path with aggregation semantics: through an

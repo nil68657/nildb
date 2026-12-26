@@ -10,6 +10,7 @@ pub mod checkpoint;
 pub mod coding;
 pub mod engine;
 pub mod error;
+pub mod grow;
 pub mod options;
 
 pub use batch::{BatchOp, CfId, WriteBatch, i64add};

@@ -293,7 +293,7 @@ func isSubSpec(v bson.RawValue) bool {
 	return !strings.HasPrefix(first, "$")
 }
 
-func parseAddFieldsStage(arg bson.RawValue) (*stage, error) {
+func parseAddFieldsStage(arg bson.RawValue, cc *compileCtx) (*stage, error) {
 	const name = "$addFields"
 	if arg.Type != bson.TypeEmbeddedDocument {
 		return nil, exprErr(40272, "$addFields specification stage must be an object, got %s", typeName(arg.Type))
@@ -316,7 +316,7 @@ func parseAddFieldsStage(arg bson.RawValue) (*stage, error) {
 				}
 				continue
 			}
-			ex, err := compileExpr(v)
+			ex, err := compileExpr(v, cc)
 			if err != nil {
 				return err
 			}
@@ -336,7 +336,7 @@ func parseAddFieldsStage(arg bson.RawValue) (*stage, error) {
 	}}, nil
 }
 
-func parseUnsetStage(arg bson.RawValue) (*stage, error) {
+func parseUnsetStage(arg bson.RawValue, _ *compileCtx) (*stage, error) {
 	var paths []string
 	switch arg.Type {
 	case bson.TypeString:
@@ -376,7 +376,7 @@ func parseUnsetStage(arg bson.RawValue) (*stage, error) {
 // parseProjectStage parses $project. Inclusion and exclusion without
 // computed fields follow find's projection rules (doc.CompileProjection);
 // a projection with computed fields is an inclusion ptree.
-func parseProjectStage(arg bson.RawValue) (*stage, error) {
+func parseProjectStage(arg bson.RawValue, cc *compileCtx) (*stage, error) {
 	const name = "$project"
 	if arg.Type != bson.TypeEmbeddedDocument {
 		return nil, exprErr(15969, "$project specification must be an object")
@@ -463,7 +463,7 @@ func parseProjectStage(arg bson.RawValue) (*stage, error) {
 		case isFlag(e.v):
 			continue // _id: 0
 		default:
-			ex, err := compileExpr(e.v)
+			ex, err := compileExpr(e.v, cc)
 			if err != nil {
 				return nil, err
 			}

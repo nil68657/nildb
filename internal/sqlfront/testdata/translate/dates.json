@@ -1,0 +1,1172 @@
+{
+  "about": "Design section 8.10: comparisons of a date column with text become ranges on the column, so they return what SQLite returns on its DateText copy; date functions become $strftime; a calendar strftime in GROUP BY becomes $dateTrunc. Options.Now is 2026-10-20T12:00:00Z.",
+  "schema": "shop",
+  "cases": [
+    {
+      "sql": "SELECT COUNT(*) FROM customers WHERE strftime('%Y', signup) = '2025'",
+      "want": {
+        "kind": "count",
+        "ns": "shop.customers",
+        "filter": {
+          "signup": {
+            "$gte": {
+              "$date": "2025-01-01T00:00:00Z"
+            },
+            "$lt": {
+              "$date": "2026-01-01T00:00:00Z"
+            }
+          }
+        },
+        "columns": [
+          "COUNT(*)"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT COUNT(*) FROM customers WHERE strftime('%Y', signup) = 2025",
+      "want": {
+        "kind": "count",
+        "ns": "shop.customers",
+        "filter": {
+          "$alwaysFalse": 1
+        },
+        "columns": [
+          "COUNT(*)"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT COUNT(*) FROM customers WHERE strftime('%Y', signup) = '25'",
+      "want": {
+        "kind": "count",
+        "ns": "shop.customers",
+        "filter": {
+          "$alwaysFalse": 1
+        },
+        "columns": [
+          "COUNT(*)"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT COUNT(*) FROM orders WHERE strftime('%Y-%m', created) = '2026-03'",
+      "want": {
+        "kind": "count",
+        "ns": "shop.orders",
+        "filter": {
+          "created": {
+            "$gte": {
+              "$date": "2026-03-01T00:00:00Z"
+            },
+            "$lt": {
+              "$date": "2026-04-01T00:00:00Z"
+            }
+          }
+        },
+        "columns": [
+          "COUNT(*)"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT COUNT(*) FROM orders WHERE created LIKE '2026-03%'",
+      "want": {
+        "kind": "count",
+        "ns": "shop.orders",
+        "filter": {
+          "created": {
+            "$gte": {
+              "$date": "2026-03-01T00:00:00Z"
+            },
+            "$lt": {
+              "$date": "2026-04-01T00:00:00Z"
+            }
+          }
+        },
+        "columns": [
+          "COUNT(*)"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT COUNT(*) FROM orders WHERE substr(created, 1, 7) = '2026-03'",
+      "want": {
+        "kind": "count",
+        "ns": "shop.orders",
+        "filter": {
+          "created": {
+            "$gte": {
+              "$date": "2026-03-01T00:00:00Z"
+            },
+            "$lt": {
+              "$date": "2026-04-01T00:00:00Z"
+            }
+          }
+        },
+        "columns": [
+          "COUNT(*)"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT COUNT(*) FROM orders WHERE strftime('%m', created) = '03'",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$addFields": {
+              "__w1": {
+                "$eq": [
+                  {
+                    "$strftime": {
+                      "format": "%m",
+                      "date": "$created"
+                    }
+                  },
+                  "03"
+                ]
+              }
+            }
+          },
+          {
+            "$match": {
+              "__w1": true
+            }
+          },
+          {
+            "$unset": "__w1"
+          },
+          {
+            "$group": {
+              "_id": null,
+              "_1": {
+                "$sum": 1
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": 1
+            }
+          }
+        ],
+        "columns": [
+          "COUNT(*)"
+        ],
+        "fields": [
+          "_1"
+        ],
+        "emptyRow": [
+          0
+        ]
+      }
+    },
+    {
+      "sql": "SELECT COUNT(*) FROM orders WHERE strftime('%m', created) = '3'",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$addFields": {
+              "__w1": {
+                "$eq": [
+                  {
+                    "$strftime": {
+                      "format": "%m",
+                      "date": "$created"
+                    }
+                  },
+                  "3"
+                ]
+              }
+            }
+          },
+          {
+            "$match": {
+              "__w1": true
+            }
+          },
+          {
+            "$unset": "__w1"
+          },
+          {
+            "$group": {
+              "_id": null,
+              "_1": {
+                "$sum": 1
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": 1
+            }
+          }
+        ],
+        "columns": [
+          "COUNT(*)"
+        ],
+        "fields": [
+          "_1"
+        ],
+        "emptyRow": [
+          0
+        ]
+      }
+    },
+    {
+      "sql": "SELECT COUNT(*) FROM orders WHERE date(created) BETWEEN '2026-03-01' AND '2026-03-31'",
+      "want": {
+        "kind": "count",
+        "ns": "shop.orders",
+        "filter": {
+          "created": {
+            "$gte": {
+              "$date": "2026-03-01T00:00:00Z"
+            },
+            "$lt": {
+              "$date": "2026-04-01T00:00:00Z"
+            }
+          }
+        },
+        "columns": [
+          "COUNT(*)"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT COUNT(*) FROM orders WHERE created <= '2026-03-31'",
+      "want": {
+        "kind": "count",
+        "ns": "shop.orders",
+        "filter": {
+          "created": {
+            "$lt": {
+              "$date": "2026-03-31T00:00:00Z"
+            }
+          }
+        },
+        "columns": [
+          "COUNT(*)"
+        ],
+        "fields": [
+          "_1"
+        ],
+        "warnings": [
+          "date-text-compare"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT COUNT(*) FROM orders WHERE created >= '2026-03-01 12:00:00'",
+      "want": {
+        "kind": "count",
+        "ns": "shop.orders",
+        "filter": {
+          "created": {
+            "$gte": {
+              "$date": "2026-03-01T00:00:00Z"
+            }
+          }
+        },
+        "columns": [
+          "COUNT(*)"
+        ],
+        "fields": [
+          "_1"
+        ],
+        "warnings": [
+          "date-text-compare"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT COUNT(*) FROM orders WHERE created >= date('now', '-7 days')",
+      "want": {
+        "kind": "count",
+        "ns": "shop.orders",
+        "filter": {
+          "created": {
+            "$gte": {
+              "$date": "2026-10-13T00:00:00Z"
+            }
+          }
+        },
+        "columns": [
+          "COUNT(*)"
+        ],
+        "fields": [
+          "_1"
+        ],
+        "warnings": [
+          "date-text-compare"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT COUNT(*) FROM orders WHERE created >= CURRENT_DATE",
+      "want": {
+        "kind": "count",
+        "ns": "shop.orders",
+        "filter": {
+          "created": {
+            "$gte": {
+              "$date": "2026-10-20T00:00:00Z"
+            }
+          }
+        },
+        "columns": [
+          "COUNT(*)"
+        ],
+        "fields": [
+          "_1"
+        ],
+        "warnings": [
+          "date-text-compare"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT date(created, '+1 month') FROM orders",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$project": {
+              "_id": 0,
+              "_1": {
+                "$strftime": {
+                  "format": "%Y-%m-%d",
+                  "date": "$created",
+                  "modifiers": [
+                    "+1 month"
+                  ]
+                }
+              }
+            }
+          }
+        ],
+        "columns": [
+          "date(created, '+1 month')"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT julianday(created) - julianday('2026-01-01') FROM orders",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$project": {
+              "_id": 0,
+              "_1": {
+                "$subtract": [
+                  {
+                    "$strftime": {
+                      "format": "%J",
+                      "date": "$created",
+                      "as": "real"
+                    }
+                  },
+                  2.4610415E+06
+                ]
+              }
+            }
+          }
+        ],
+        "columns": [
+          "julianday(created) - julianday('2026-01-01')"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT julianday(created), unixepoch(created), datetime(created), time(created, 'subsec') FROM orders",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$project": {
+              "_id": 0,
+              "_1": {
+                "$strftime": {
+                  "format": "%J",
+                  "date": "$created",
+                  "as": "real"
+                }
+              },
+              "_2": {
+                "$strftime": {
+                  "format": "%s",
+                  "date": "$created",
+                  "as": "int"
+                }
+              },
+              "_3": {
+                "$strftime": {
+                  "format": "%Y-%m-%d %H:%M:%S",
+                  "date": "$created"
+                }
+              },
+              "_4": {
+                "$strftime": {
+                  "format": "%H:%M:%f",
+                  "date": "$created",
+                  "modifiers": [
+                    "subsec"
+                  ]
+                }
+              }
+            }
+          }
+        ],
+        "columns": [
+          "julianday(created)",
+          "unixepoch(created)",
+          "datetime(created)",
+          "time(created, 'subsec')"
+        ],
+        "fields": [
+          "_1",
+          "_2",
+          "_3",
+          "_4"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT CAST(strftime('%H', created) AS INTEGER) FROM orders",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$project": {
+              "_id": 0,
+              "_1": {
+                "$strftime": {
+                  "format": "%H",
+                  "date": "$created",
+                  "as": "int"
+                }
+              }
+            }
+          }
+        ],
+        "columns": [
+          "CAST(strftime('%H', created) AS INTEGER)"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT COUNT(*) FROM orders WHERE CAST(strftime('%H', created) AS INTEGER) BETWEEN 9 AND 16",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$addFields": {
+              "__w1": {
+                "$and": [
+                  {
+                    "$gte": [
+                      {
+                        "$strftime": {
+                          "format": "%H",
+                          "date": "$created",
+                          "as": "int"
+                        }
+                      },
+                      9
+                    ]
+                  },
+                  {
+                    "$gt": [
+                      {
+                        "$strftime": {
+                          "format": "%H",
+                          "date": "$created",
+                          "as": "int"
+                        }
+                      },
+                      null
+                    ]
+                  },
+                  {
+                    "$lte": [
+                      {
+                        "$strftime": {
+                          "format": "%H",
+                          "date": "$created",
+                          "as": "int"
+                        }
+                      },
+                      16
+                    ]
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "$match": {
+              "__w1": true
+            }
+          },
+          {
+            "$unset": "__w1"
+          },
+          {
+            "$group": {
+              "_id": null,
+              "_1": {
+                "$sum": 1
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": 1
+            }
+          }
+        ],
+        "columns": [
+          "COUNT(*)"
+        ],
+        "fields": [
+          "_1"
+        ],
+        "emptyRow": [
+          0
+        ]
+      }
+    },
+    {
+      "sql": "SELECT strftime('%w', created) FROM orders",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$project": {
+              "_id": 0,
+              "_1": {
+                "$strftime": {
+                  "format": "%w",
+                  "date": "$created"
+                }
+              }
+            }
+          }
+        ],
+        "columns": [
+          "strftime('%w', created)"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT strftime('%Y-%m', created), COUNT(*) FROM orders GROUP BY strftime('%Y-%m', created)",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$group": {
+              "_id": {
+                "k1": {
+                  "$dateTrunc": {
+                    "date": "$created",
+                    "unit": "month"
+                  }
+                }
+              },
+              "_2": {
+                "$sum": 1
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": {
+                "$strftime": {
+                  "format": "%Y-%m",
+                  "date": "$_id.k1"
+                }
+              },
+              "_2": 1
+            }
+          }
+        ],
+        "columns": [
+          "strftime('%Y-%m', created)",
+          "COUNT(*)"
+        ],
+        "fields": [
+          "_1",
+          "_2"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT strftime('%Y-%m', created) AS month, SUM(total) FROM orders GROUP BY month ORDER BY month",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$group": {
+              "_id": {
+                "k1": {
+                  "$dateTrunc": {
+                    "date": "$created",
+                    "unit": "month"
+                  }
+                }
+              },
+              "_2": {
+                "$sum": "$total"
+              },
+              "_2n": {
+                "$sum": {
+                  "$cond": [
+                    {
+                      "$gt": [
+                        "$total",
+                        null
+                      ]
+                    },
+                    1,
+                    0
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": {
+                "$strftime": {
+                  "format": "%Y-%m",
+                  "date": "$_id.k1"
+                }
+              },
+              "_2": {
+                "$cond": [
+                  {
+                    "$eq": [
+                      "$_2n",
+                      0
+                    ]
+                  },
+                  null,
+                  "$_2"
+                ]
+              }
+            }
+          },
+          {
+            "$sort": {
+              "_1": 1
+            }
+          }
+        ],
+        "columns": [
+          "month",
+          "SUM(total)"
+        ],
+        "fields": [
+          "_1",
+          "_2"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT strftime('%Y', created) AS created, COUNT(*) FROM orders GROUP BY created",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$group": {
+              "_id": {
+                "k1": {
+                  "$dateTrunc": {
+                    "date": "$created",
+                    "unit": "second"
+                  }
+                }
+              },
+              "_2": {
+                "$sum": 1
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": {
+                "$strftime": {
+                  "format": "%Y",
+                  "date": "$_id.k1"
+                }
+              },
+              "_2": 1
+            }
+          }
+        ],
+        "columns": [
+          "created",
+          "COUNT(*)"
+        ],
+        "fields": [
+          "_1",
+          "_2"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT date(created), COUNT(*) FROM orders GROUP BY date(created)",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$group": {
+              "_id": {
+                "k1": {
+                  "$dateTrunc": {
+                    "date": "$created",
+                    "unit": "day"
+                  }
+                }
+              },
+              "_2": {
+                "$sum": 1
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": {
+                "$strftime": {
+                  "format": "%Y-%m-%d",
+                  "date": "$_id.k1"
+                }
+              },
+              "_2": 1
+            }
+          }
+        ],
+        "columns": [
+          "date(created)",
+          "COUNT(*)"
+        ],
+        "fields": [
+          "_1",
+          "_2"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT COUNT(*) FROM orders WHERE created = '2026-03-01T10:00:00Z'",
+      "want": {
+        "kind": "count",
+        "ns": "shop.orders",
+        "filter": {
+          "created": {
+            "$gte": {
+              "$date": "2026-03-01T10:00:00Z"
+            },
+            "$lt": {
+              "$date": "2026-03-01T10:00:01Z"
+            }
+          }
+        },
+        "columns": [
+          "COUNT(*)"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT COUNT(*) FROM orders WHERE created = '2026-03-01'",
+      "want": {
+        "kind": "count",
+        "ns": "shop.orders",
+        "filter": {
+          "$alwaysFalse": 1
+        },
+        "columns": [
+          "COUNT(*)"
+        ],
+        "fields": [
+          "_1"
+        ],
+        "warnings": [
+          "date-text-compare"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT COUNT(*) FROM orders WHERE created IN ('2026-03-01T10:00:00Z', '2026-03-02T10:00:00Z')",
+      "want": {
+        "kind": "count",
+        "ns": "shop.orders",
+        "filter": {
+          "$or": [
+            {
+              "created": {
+                "$gte": {
+                  "$date": "2026-03-01T10:00:00Z"
+                },
+                "$lt": {
+                  "$date": "2026-03-01T10:00:01Z"
+                }
+              }
+            },
+            {
+              "created": {
+                "$gte": {
+                  "$date": "2026-03-02T10:00:00Z"
+                },
+                "$lt": {
+                  "$date": "2026-03-02T10:00:01Z"
+                }
+              }
+            }
+          ]
+        },
+        "columns": [
+          "COUNT(*)"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT COUNT(*) FROM orders WHERE created NOT IN ('2026-03-01T10:00:00Z', '2026-03-02T10:00:00Z')",
+      "want": {
+        "kind": "count",
+        "ns": "shop.orders",
+        "filter": {
+          "$or": [
+            {
+              "created": {
+                "$lt": {
+                  "$date": "2026-03-01T10:00:00Z"
+                }
+              }
+            },
+            {
+              "created": {
+                "$gte": {
+                  "$date": "2026-03-01T10:00:01Z"
+                }
+              }
+            }
+          ],
+          "$and": [
+            {
+              "$or": [
+                {
+                  "created": {
+                    "$lt": {
+                      "$date": "2026-03-02T10:00:00Z"
+                    }
+                  }
+                },
+                {
+                  "created": {
+                    "$gte": {
+                      "$date": "2026-03-02T10:00:01Z"
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        "columns": [
+          "COUNT(*)"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT COUNT(*) FROM orders WHERE created <> '2026-03-01T10:00:00Z'",
+      "want": {
+        "kind": "count",
+        "ns": "shop.orders",
+        "filter": {
+          "$or": [
+            {
+              "created": {
+                "$lt": {
+                  "$date": "2026-03-01T10:00:00Z"
+                }
+              }
+            },
+            {
+              "created": {
+                "$gte": {
+                  "$date": "2026-03-01T10:00:01Z"
+                }
+              }
+            }
+          ]
+        },
+        "columns": [
+          "COUNT(*)"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT COUNT(*) FROM orders WHERE created NOT BETWEEN '2026-03-01' AND '2026-03-31'",
+      "want": {
+        "kind": "count",
+        "ns": "shop.orders",
+        "filter": {
+          "$or": [
+            {
+              "created": {
+                "$lt": {
+                  "$date": "2026-03-01T00:00:00Z"
+                }
+              }
+            },
+            {
+              "created": {
+                "$gte": {
+                  "$date": "2026-03-31T00:00:00Z"
+                }
+              }
+            }
+          ]
+        },
+        "columns": [
+          "COUNT(*)"
+        ],
+        "fields": [
+          "_1"
+        ],
+        "warnings": [
+          "date-text-compare",
+          "date-text-compare"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT COUNT(*) FROM orders WHERE created > 2025",
+      "want": {
+        "kind": "count",
+        "ns": "shop.orders",
+        "filter": {
+          "created": {
+            "$gte": {
+              "$date": "2025-01-01T00:00:00Z"
+            }
+          }
+        },
+        "columns": [
+          "COUNT(*)"
+        ],
+        "fields": [
+          "_1"
+        ],
+        "warnings": [
+          "date-text-compare"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT date(created, 'localtime') FROM orders",
+      "want": {
+        "error": "the localtime and utc modifiers are not supported"
+      }
+    },
+    {
+      "sql": "SELECT date(created, 'utc') FROM orders",
+      "want": {
+        "error": "the localtime and utc modifiers are not supported"
+      }
+    },
+    {
+      "sql": "SELECT COUNT(*) FROM orders WHERE created LIKE '%03%'",
+      "want": {
+        "error": "LIKE on date column created needs a pattern that is a prefix of YYYY-MM-DDTHH:MM:SSZ"
+      }
+    },
+    {
+      "sql": "SELECT MIN(o.created), MAX(i.qty) FROM orders o JOIN orders_items i ON o._id = i.orders_id",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$match": {
+              "items": {
+                "$type": "array"
+              }
+            }
+          },
+          {
+            "$unwind": "$items"
+          },
+          {
+            "$match": {
+              "items": {
+                "$type": "object"
+              }
+            }
+          },
+          {
+            "$group": {
+              "_id": null,
+              "_1": {
+                "$min": "$created"
+              },
+              "_2": {
+                "$max": "$items.qty"
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": 1,
+              "_2": 1
+            }
+          }
+        ],
+        "columns": [
+          "MIN(o.created)",
+          "MAX(i.qty)"
+        ],
+        "fields": [
+          "_1",
+          "_2"
+        ],
+        "emptyRow": [
+          null,
+          null
+        ]
+      }
+    },
+    {
+      "sql": "SELECT MIN(created) FROM orders",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$group": {
+              "_id": null,
+              "_1": {
+                "$min": "$created"
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": 1
+            }
+          }
+        ],
+        "columns": [
+          "MIN(created)"
+        ],
+        "fields": [
+          "_1"
+        ],
+        "emptyRow": [
+          null
+        ]
+      }
+    },
+    {
+      "sql": "SELECT DISTINCT created FROM orders",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$group": {
+              "_id": {
+                "k1": {
+                  "$dateTrunc": {
+                    "date": "$created",
+                    "unit": "second"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": "$_id.k1"
+            }
+          }
+        ],
+        "columns": [
+          "created"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    }
+  ]
+}

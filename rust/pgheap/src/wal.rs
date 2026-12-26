@@ -608,10 +608,13 @@ mod tests {
         assert!(b.blocks[0].image.is_none(), "LSN above the redo pointer");
         let c = r.next_record().unwrap().unwrap();
         assert_eq!((c.rmid, c.end), (RM_COMMIT, e3));
+        // The segment reserves space past the last record; its zeros end
+        // the replay.
+        let seg = seg_path(&dir, 0);
+        assert!(std::fs::metadata(&seg).unwrap().len() > e3);
         assert!(r.next_record().unwrap().is_none());
 
         // Cut the commit record short: replay ends after the second record.
-        let seg = seg_path(&dir, 0);
         let f = std::fs::OpenOptions::new().write(true).open(&seg).unwrap();
         f.set_len(e3 - 3).unwrap();
         let mut r = WalReader::new(&dir, s1);

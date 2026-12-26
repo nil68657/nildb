@@ -24,6 +24,7 @@ const (
 	kInt64         // *int64
 	kBytes         // *int64 with Redis memory units
 	kDuration      // *time.Duration, whole seconds or a Go duration
+	kFloat         // *float64, a finite number no less than 0
 )
 
 // option describes one setting: its flag name (also the nildb.* knob name
@@ -37,6 +38,7 @@ type option struct {
 	secret  bool // left out of Get and KnobNames
 	min     int64
 	max     int64 // nanoseconds for durations
+	step    int64 // when above 1, integers must be multiples of it
 	oneOf   []string
 	check   func(string) error             // extra check for strings
 	cross   func(c *Config, v int64) error // check against other fields on Set
@@ -110,6 +112,69 @@ var options = []option{
 		ptr: func(c *Config) any { return &c.EnableDebugCommands }},
 	{name: "readonly", usage: "serve a ROCKS.CHECKPOINT directory read-only", kind: kString,
 		ptr: func(c *Config) any { return &c.ReadOnly }},
+	{name: "shutdown-timeout", usage: "longest shutdown after SHUTDOWN, SIGTERM or SIGINT; past it the server logs every goroutine's stack, syncs the WAL and exits with status 2", kind: kDuration,
+		min: int64(time.Second), max: int64(24 * time.Hour),
+		ptr: func(c *Config) any { return &c.ShutdownTimeout }},
+
+	// Write-path knobs, RocksDB only.
+	{name: "rate-limiter-mode", usage: "I/O the RocksDB rate limiter counts: all-io, writes-only or reads-only", kind: kString,
+		oneOf: []string{RateLimiterAllIO, RateLimiterWritesOnly, RateLimiterReadsOnly},
+		ptr:   func(c *Config) any { return &c.RateLimiterMode }},
+	{name: "rate-limiter-auto-tune", usage: "let RocksDB tune its rate limiter between 1/20 of bg-io-mb-per-sec and all of it", kind: kBool,
+		ptr: func(c *Config) any { return &c.RateLimiterAutoTune }},
+	{name: "manual-wal-flush", usage: "buffer the WAL in memory and write it once a second; a process crash can lose about 1 s of acknowledged writes (RocksDB, not with fsync always)", kind: kBool,
+		ptr: func(c *Config) any { return &c.ManualWALFlush }},
+
+	// Time-series knobs.
+	{name: "ts-scan-io-low", usage: "read time-series data for analytical commands at low I/O priority, on one worker when bodies are decoded", kind: kBool,
+		mutable: true, ptr: func(c *Config) any { return &c.TSScanIOLow }},
+	{name: "ts-cache-mb", usage: "time-series entity cache and tails in MiB", kind: kInt,
+		mutable: true, min: 1, max: 1 << 20,
+		ptr: func(c *Config) any { return &c.TSCacheMB }},
+	{name: "ts-seal-interval", usage: "how often the time-series sealer wakes", kind: kDuration,
+		mutable: true, min: int64(time.Millisecond), max: int64(24 * time.Hour),
+		ptr: func(c *Config) any { return &c.TSSealInterval }},
+	{name: "ts-seal-grace", usage: "data time past a window's end before the window seals", kind: kDuration,
+		mutable: true, min: 0, max: int64(30 * 24 * time.Hour),
+		ptr: func(c *Config) any { return &c.TSSealGrace }},
+	{name: "ts-seal-idle", usage: "time without writes after which a window seals", kind: kDuration,
+		mutable: true, min: 0, max: int64(30 * 24 * time.Hour),
+		ptr: func(c *Config) any { return &c.TSSealIdle }},
+	{name: "ts-seal-mem-mb", usage: "MiB of encoded parts one seal pass may hold for a window; a larger window seals in entity-range sub-passes", kind: kInt,
+		mutable: true, min: 1, max: 1 << 20,
+		ptr: func(c *Config) any { return &c.TSSealMemMB }},
+	{name: "ts-agg-workers", usage: "workers that all analytical commands share for time-series blocks", kind: kInt,
+		mutable: true, min: 1, max: 1024,
+		ptr: func(c *Config) any { return &c.TSAggWorkers }},
+	{name: "ts-mrange-max-concurrent", usage: "TS.MRANGE and TS.MREVRANGE commands allowed to run at once", kind: kInt,
+		mutable: true, min: 1, max: 1024,
+		ptr: func(c *Config) any { return &c.TSMRangeMaxConcurrent }},
+	{name: "ts-mrange-queue-wait", usage: "how long TS.MRANGE waits for a slot before it runs anyway", kind: kDuration,
+		mutable: true, min: 0, max: int64(time.Hour),
+		ptr: func(c *Config) any { return &c.TSMRangeQueueWait }},
+	{name: "ts-retention-interval", usage: "how often expired time-series partitions are dropped", kind: kDuration,
+		mutable: true, min: int64(time.Millisecond), max: int64(24 * time.Hour),
+		ptr: func(c *Config) any { return &c.TSRetentionInterval }},
+	{name: "ts-sweep-interval", usage: "how often the time-series sweeper runs a round", kind: kDuration,
+		mutable: true, min: int64(time.Millisecond), max: int64(24 * time.Hour),
+		ptr: func(c *Config) any { return &c.TSSweepInterval }},
+	{name: "ts-duplicate-policy", usage: "default DUPLICATE_POLICY of new TS.* keys: block, first, last, min, max or sum", kind: kString,
+		mutable: true, oneOf: []string{"block", "first", "last", "min", "max", "sum"},
+		ptr: func(c *Config) any { return &c.TSDuplicatePolicy }},
+	{name: "ts-retention-policy", usage: "default RETENTION of new TS.* keys in ms, 0 to keep samples forever", kind: kInt64,
+		mutable: true, min: 0, max: math.MaxInt64,
+		ptr: func(c *Config) any { return &c.TSRetentionPolicy }},
+	{name: "ts-chunk-size-bytes", usage: "default CHUNK_SIZE that TS.INFO reports, a multiple of 8", kind: kInt64,
+		mutable: true, min: 48, max: 1 << 20, step: 8,
+		ptr: func(c *Config) any { return &c.TSChunkSizeBytes }},
+	{name: "ts-encoding", usage: "default ENCODING that TS.INFO reports: compressed or uncompressed", kind: kString,
+		mutable: true, oneOf: []string{"compressed", "uncompressed"},
+		ptr: func(c *Config) any { return &c.TSEncoding }},
+	{name: "ts-ignore-max-time-diff", usage: "default IGNORE max time difference of new TS.* keys in ms", kind: kInt64,
+		mutable: true, min: 0, max: math.MaxInt64,
+		ptr: func(c *Config) any { return &c.TSIgnoreMaxTimeDiff }},
+	{name: "ts-ignore-max-val-diff", usage: "default IGNORE max value difference of new TS.* keys", kind: kFloat,
+		mutable: true, ptr: func(c *Config) any { return &c.TSIgnoreMaxValDiff }},
 }
 
 func checkLeaseTTL(c *Config, v int64) error {
@@ -119,93 +184,137 @@ func checkLeaseTTL(c *Config, v int64) error {
 	return nil
 }
 
-// parse turns text into the option's value: a string, a bool, or an
-// int64 (nanoseconds for durations). It checks bounds but not cross.
-func (o *option) parse(s string) (str string, b bool, n int64, err error) {
+// value is a parsed setting: str for strings, b for bools, n for the
+// integer kinds (nanoseconds for durations) and f for floats.
+type value struct {
+	str string
+	b   bool
+	n   int64
+	f   float64
+}
+
+// parse turns text into the option's value. It checks bounds but not
+// cross.
+func (o *option) parse(s string) (value, error) {
+	var v value
 	switch o.kind {
 	case kString:
 		if o.oneOf != nil {
-			for _, v := range o.oneOf {
-				if strings.EqualFold(s, v) {
-					return v, false, 0, nil
+			for _, w := range o.oneOf {
+				if strings.EqualFold(s, w) {
+					return value{str: w}, nil
 				}
 			}
-			return "", false, 0, fmt.Errorf("argument(s) must be one of the following: %s", strings.Join(o.oneOf, ", "))
+			return v, fmt.Errorf("argument(s) must be one of the following: %s", strings.Join(o.oneOf, ", "))
 		}
 		if o.check != nil {
 			if err := o.check(s); err != nil {
-				return "", false, 0, err
+				return v, err
 			}
 		}
-		return s, false, 0, nil
+		return value{str: s}, nil
 	case kBool:
 		switch strings.ToLower(s) {
 		case "yes", "true", "1":
-			return "", true, 0, nil
+			return value{b: true}, nil
 		case "no", "false", "0":
-			return "", false, 0, nil
+			return v, nil
 		}
-		return "", false, 0, errors.New("argument must be 'yes' or 'no'")
+		return v, errors.New("argument must be 'yes' or 'no'")
+	case kFloat:
+		f, err := strconv.ParseFloat(s, 64)
+		if err != nil || !validFloat(f) {
+			return v, errors.New("argument must be a number no less than 0")
+		}
+		if f == 0 {
+			f = 0 // -0 prints as "-0"
+		}
+		return value{f: f}, nil
 	case kInt, kInt64:
-		v, err := strconv.ParseInt(s, 10, 64)
+		n, err := strconv.ParseInt(s, 10, 64)
 		if err != nil {
-			return "", false, 0, errors.New("argument couldn't be parsed into an integer")
+			return v, errors.New("argument couldn't be parsed into an integer")
 		}
-		n = v
+		v.n = n
 	case kBytes:
-		v, ok := parseMemory(s)
+		n, ok := parseMemory(s)
 		if !ok {
-			return "", false, 0, errors.New("argument must be a memory value")
+			return v, errors.New("argument must be a memory value")
 		}
-		n = v
+		v.n = n
 	case kDuration:
 		d, ok := parseDuration(s)
 		if !ok {
-			return "", false, 0, errors.New("argument must be whole seconds or a duration such as 90s or 1500ms")
+			return v, errors.New("argument must be whole seconds or a duration such as 90s or 1500ms")
 		}
-		n = int64(d)
+		v.n = int64(d)
 	}
+	if err := o.checkInt(v.n); err != nil {
+		return value{}, err
+	}
+	return v, nil
+}
+
+// validFloat reports whether f is a value a kFloat option holds: finite
+// and no less than 0 (NaN fails the comparison).
+func validFloat(f float64) bool { return f >= 0 && !math.IsInf(f, 1) }
+
+// checkInt checks a parsed integer against the option's bounds and step.
+func (o *option) checkInt(n int64) error {
 	if o.min == o.max && n != o.min {
-		return "", false, 0, fmt.Errorf("argument must be %d", o.min)
+		return fmt.Errorf("argument must be %d", o.min)
 	}
 	if n < o.min || n > o.max {
 		if o.kind == kDuration {
-			return "", false, 0, fmt.Errorf("argument must be between %s and %s inclusive",
+			return fmt.Errorf("argument must be between %s and %s inclusive",
 				formatDuration(time.Duration(o.min)), formatDuration(time.Duration(o.max)))
 		}
-		return "", false, 0, fmt.Errorf("argument must be between %d and %d inclusive", o.min, o.max)
+		return fmt.Errorf("argument must be between %d and %d inclusive", o.min, o.max)
 	}
-	return "", false, n, nil
+	if o.step > 1 && n%o.step != 0 {
+		return fmt.Errorf("argument must be a multiple of %d", o.step)
+	}
+	return nil
 }
 
-// set parses s and stores it in c. Numbers are stored atomically; with
-// runtime true the cross-field check runs first.
+// set parses s and stores it in c. Numbers are stored atomically, the
+// other kinds under knobMu; with runtime true the cross-field check runs
+// first.
 func (o *option) set(c *Config, s string, runtime bool) error {
-	str, b, n, err := o.parse(s)
+	v, err := o.parse(s)
 	if err != nil {
 		return err
 	}
 	if runtime && o.cross != nil {
-		if err := o.cross(c, n); err != nil {
+		if err := o.cross(c, v.n); err != nil {
 			return err
 		}
 	}
 	switch p := o.ptr(c).(type) {
 	case *string:
-		*p = str
+		knobMu.Lock()
+		*p = v.str
+		knobMu.Unlock()
 	case *bool:
-		*p = b
+		knobMu.Lock()
+		*p = v.b
+		knobMu.Unlock()
+	case *float64:
+		knobMu.Lock()
+		*p = v.f
+		knobMu.Unlock()
 	case *int:
-		storeInt(p, int(n))
+		storeInt(p, int(v.n))
 	case *int64:
-		atomic.StoreInt64(p, n)
+		atomic.StoreInt64(p, v.n)
 	case *time.Duration:
-		storeDuration(p, time.Duration(n))
+		storeDuration(p, time.Duration(v.n))
 	}
 	return nil
 }
 
-// value returns the option's current value as an int64 for numeric kinds.
+// value returns the option's current value as an int64 for the integer
+// kinds.
 func (o *option) value(c *Config) int64 {
 	switch p := o.ptr(c).(type) {
 	case *int:
@@ -222,12 +331,14 @@ func (o *option) value(c *Config) int64 {
 func (o *option) format(c *Config) string {
 	switch p := o.ptr(c).(type) {
 	case *string:
-		return *p
+		return loadString(p)
 	case *bool:
-		if *p {
+		if loadBool(p) {
 			return "yes"
 		}
 		return "no"
+	case *float64:
+		return strconv.FormatFloat(loadFloat(p), 'g', -1, 64)
 	case *time.Duration:
 		return formatDuration(loadDuration(p))
 	}
@@ -241,17 +352,22 @@ func (o *option) validate(c *Config) error {
 		if o.oneOf != nil {
 			// Exact match: parse would accept other cases, but code
 			// comparing against the constants would not.
-			if slices.Contains(o.oneOf, *p) {
-				return nil
+			if v := loadString(p); !slices.Contains(o.oneOf, v) {
+				return fmt.Errorf("must be one of %s, got %q", strings.Join(o.oneOf, ", "), v)
 			}
-			return fmt.Errorf("must be one of %s, got %q", strings.Join(o.oneOf, ", "), *p)
+			return nil
 		}
 		if o.check == nil {
 			return nil
 		}
-		_, _, _, err := o.parse(*p)
+		_, err := o.parse(loadString(p))
 		return err
 	case *bool:
+		return nil
+	case *float64:
+		if f := loadFloat(p); !validFloat(f) {
+			return fmt.Errorf("must be a number no less than 0, got %v", f)
+		}
 		return nil
 	}
 	n := o.value(c)
@@ -264,6 +380,9 @@ func (o *option) validate(c *Config) error {
 				formatDuration(time.Duration(o.min)), formatDuration(time.Duration(o.max)), formatDuration(time.Duration(n)))
 		}
 		return fmt.Errorf("must be between %d and %d, got %d", o.min, o.max, n)
+	}
+	if o.step > 1 && n%o.step != 0 {
+		return fmt.Errorf("must be a multiple of %d, got %d", o.step, n)
 	}
 	return nil
 }
@@ -367,8 +486,10 @@ func newFlagSet(c *Config, file *string) *flag.FlagSet {
 // Parse reads command-line arguments (os.Args[1:]) over Default(): flags
 // in -name value, --name value or --name=value form, then the --config
 // file if one is named, then Validate. A setting given both as a flag and
-// in the file takes the flag's value. -h or --help returns flag.ErrHelp;
-// print Usage then.
+// in the file takes the flag's value. With enable-debug-commands set, the
+// Clock becomes an *OffsetClock, which NIL.DEBUG CLOCK-ADVANCE moves; it
+// stays SystemClock otherwise. -h or --help returns flag.ErrHelp; print
+// Usage then.
 //
 // The file holds one key=value per line. Keys are flag names, optionally
 // prefixed with "nildb."; values may be wrapped in double quotes; blank
@@ -389,6 +510,11 @@ func Parse(args []string) (Config, error) {
 		if err := loadFile(&c, file, onCommandLine); err != nil {
 			return Config{}, err
 		}
+	}
+	if c.EnableDebugCommands {
+		// NIL.DEBUG CLOCK-ADVANCE moves an OffsetClock; the store and the
+		// server read the same one through ClockFunc and Now.
+		c.Clock = &OffsetClock{}
 	}
 	if err := c.Validate(); err != nil {
 		return Config{}, err

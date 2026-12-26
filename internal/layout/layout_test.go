@@ -44,6 +44,7 @@ func TestGoldens(t *testing.T) {
 		{"hash meta", Meta{Type: THash, Version: 0x0a0b, Size: 3}.Encode(nil), "02" + "0000000000000000" + "0000000000000a0b" + "0000000000000003"},
 		{"set meta", Meta{Type: TSet, ExpireMS: 1, Version: 2, Size: 3}.Encode(nil), "04" + "0000000000000001" + "0000000000000002" + "0000000000000003"},
 		{"zset meta", Meta{Type: TZSet, Version: 2, Size: 1}.Encode(nil), "05" + "0000000000000000" + "0000000000000002" + "0000000000000001"},
+		{"time series meta", Meta{Type: TTimeSeries, ExpireMS: 7, Version: 0x0c0d}.Encode(nil), "06" + "0000000000000007" + "0000000000000c0d" + "0000000000000000"},
 		{"list meta", Meta{Type: TList, ExpireMS: 5, Version: 7, Size: 2, Head: ListStart - 1, Tail: ListStart + 1}.Encode(nil),
 			"03" + "0000000000000005" + "0000000000000007" + "0000000000000002" + "7fffffffffffffff" + "8000000000000001"},
 		{"version entry", VersionEntry{ExpireMS: 0x10, DB: 2, Key: []byte("k")}.Encode(nil), "0000000000000010" + "02" + "6b"},
@@ -71,6 +72,7 @@ func TestGoldens(t *testing.T) {
 		// catalog
 		{"LayoutMarkerKey", LayoutMarkerKey, "00"},
 		{"LayoutMarker", []byte(LayoutMarker), hex.EncodeToString([]byte("nildb-layout-1"))},
+		{"LayoutMarker2", []byte(LayoutMarker2), hex.EncodeToString([]byte("nildb-layout-2"))},
 		{"CollKey", CollKey("shop.orders"), "63" + "73686f702e6f7264657273"},
 		{"IndexKey", IndexKey(7, "a_1"), "69" + "00000007" + "615f31"},
 		{"CountKey", CountKey(7), "6e" + "00000007"},
@@ -145,6 +147,8 @@ func TestMetaRoundTrip(t *testing.T) {
 		{Type: TSet, Version: 1, Size: 0},
 		{Type: TZSet, ExpireMS: -1, Version: 2, Size: 9},
 		{Type: TList, Version: 3, Size: 4, Head: ListStart - 2, Tail: ListStart + 2},
+		{Type: TTimeSeries, Version: 5},
+		{Type: TTimeSeries, ExpireMS: 1700000000000, Version: math.MaxUint64},
 	}
 	for _, m := range metas {
 		enc := m.Encode(nil)
@@ -171,15 +175,17 @@ func TestDecodeMetaErrors(t *testing.T) {
 	hash := Meta{Type: THash, Version: 1, Size: 1}.Encode(nil)
 	list := Meta{Type: TList, Version: 1}.Encode(nil)
 	bad := map[string][]byte{
-		"empty":            nil,
-		"short header":     make([]byte, 8),
-		"layout version 1": append([]byte{0x11}, make([]byte, 8)...),
-		"type 0":           make([]byte, 9),
-		"type 6":           append([]byte{0x06}, make([]byte, 24)...),
-		"hash short":       hash[:len(hash)-1],
-		"hash long":        append(bytes.Clone(hash), 0),
-		"list as coll len": list[:CollMetaLen],
-		"list long":        append(bytes.Clone(list), 0),
+		"empty":             nil,
+		"short header":      make([]byte, 8),
+		"layout version 1":  append([]byte{0x11}, make([]byte, 8)...),
+		"type 0":            make([]byte, 9),
+		"type 7":            append([]byte{0x07}, make([]byte, 24)...),
+		"time series short": Meta{Type: TTimeSeries, Version: 1}.Encode(nil)[:CollMetaLen-1],
+		"time series long":  append(Meta{Type: TTimeSeries, Version: 1}.Encode(nil), 0),
+		"hash short":        hash[:len(hash)-1],
+		"hash long":         append(bytes.Clone(hash), 0),
+		"list as coll len":  list[:CollMetaLen],
+		"list long":         append(bytes.Clone(list), 0),
 	}
 	for name, v := range bad {
 		if _, err := DecodeMeta(v); !errors.Is(err, ErrCorrupt) {
@@ -224,13 +230,13 @@ func TestVersionEntryRoundTrip(t *testing.T) {
 }
 
 func TestTypeString(t *testing.T) {
-	want := map[Type]string{0: "none", TString: "string", THash: "hash", TList: "list", TSet: "set", TZSet: "zset", 9: "Type(9)"}
+	want := map[Type]string{0: "none", TString: "string", THash: "hash", TList: "list", TSet: "set", TZSet: "zset", TTimeSeries: "TSDB-TYPE", 9: "Type(9)"}
 	for ty, s := range want {
 		if ty.String() != s {
 			t.Errorf("Type(%d).String() = %q, want %q", ty, ty.String(), s)
 		}
 	}
-	for ty, coll := range map[Type]bool{0: false, TString: false, THash: true, TList: true, TSet: true, TZSet: true, 6: false} {
+	for ty, coll := range map[Type]bool{0: false, TString: false, THash: true, TList: true, TSet: true, TZSet: true, TTimeSeries: true, 7: false} {
 		if ty.IsCollection() != coll {
 			t.Errorf("Type(%d).IsCollection() = %v", ty, !coll)
 		}

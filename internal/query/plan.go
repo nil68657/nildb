@@ -17,12 +17,15 @@
 package query
 
 import (
+	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/nil68657/nildb/internal/catalog"
 	"github.com/nil68657/nildb/internal/config"
 	"github.com/nil68657/nildb/internal/resp"
 	"github.com/nil68657/nildb/internal/store"
+	"github.com/nil68657/nildb/internal/tsstore"
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
@@ -46,7 +49,42 @@ type Options struct {
 	GeoMaxCells int
 	// Stats receives the run's row and byte counts (nil = not collected).
 	Stats *Stats
+	// Now is $$NOW and the TTL clamp; zero means time.Now at plan time.
+	// A caller that reads a lease passes the lease's creation time, so a
+	// TTL collection read at the lease hides what was expired when the
+	// lease was taken (design section 5.10).
+	Now time.Time
+	// Workers bounds the block executor's workers on a time-series plan:
+	// the command's goroutine plus helpers from the store-wide pool of
+	// nildb.ts-agg-workers slots. 0 uses nildb.ts-agg-workers. Helpers are
+	// taken only while free, so a plan may run on fewer (design 5.4).
+	Workers int
+
+	// disable turns planner rewrites off, so tests can compare a
+	// rewritten plan with the plain one over the same index.
+	disable rewrite
 }
+
+// rewrite names the planner rewrites of design section 7.
+type rewrite uint8
+
+const (
+	rewriteCovered     rewrite = 1 << iota // index-only scans (scan_covered.go)
+	rewriteStream                          // streaming $group (op_group_stream.go)
+	rewriteCost                            // index against rowscan (cost.go)
+	rewriteTSBlock                         // time-series block executor (block_group.go)
+	rewriteTSHeaders                       // time-series header answers (block_acc.go)
+	rewriteTSLastpoint                     // time-series lastpoint rewrite (ts_lastpoint.go)
+	// rewriteTSStrStats is the use of B3's string summaries
+	// (ts-performance-phase2.md 3.5): pruning a part by them, taking a
+	// part as unfiltered when they show that every row passes a string
+	// comparison, and string header answers. Turning it off leaves
+	// NewestParts and every other rewrite on, so a benchmark credits the
+	// summaries alone.
+	rewriteTSStrStats
+)
+
+func (o Options) allows(r rewrite) bool { return o.disable&r == 0 }
 
 // Find is one find: a filter plus the options of DOC.FIND.
 type Find struct {
@@ -65,17 +103,39 @@ type Find struct {
 // use.
 type Engine struct {
 	st      *store.Store
+	cfg     *config.Config
 	Cursors *Cursors
+
+	ts   atomic.Pointer[tsstore.Store]
+	pool workerPool // block-executor helpers (ts_pool.go)
 }
 
 // New returns the engine for st. cfg supplies the cursor idle timeout
-// (nildb.lease-ttl, read at every use); nil uses the store's lease TTL.
+// (nildb.lease-ttl, read at every use) and the time-series knobs; nil uses
+// the store's lease TTL and the default knobs.
 func New(st *store.Store, cfg *config.Config) *Engine {
 	idle := func() time.Duration { return st.Config().LeaseTTL }
 	if cfg != nil {
 		idle = func() time.Duration { return cfg.Knobs().LeaseTTL }
 	}
-	return &Engine{st: st, Cursors: newCursors(st, idle)}
+	return &Engine{st: st, cfg: cfg, Cursors: newCursors(st, idle)}
+}
+
+// AttachTimeSeries connects the time-series store. Plans over collections
+// whose TimeSeries() is not nil read through it; without it they fail.
+// Call it before serving.
+func (e *Engine) AttachTimeSeries(ts *tsstore.Store) { e.ts.Store(ts) }
+
+// TimeSeries returns the attached time-series store, nil when none.
+func (e *Engine) TimeSeries() *tsstore.Store { return e.ts.Load() }
+
+// knobs reads the runtime knobs, the defaults without a configuration.
+func (e *Engine) knobs() config.Knobs {
+	if e.cfg == nil {
+		d := config.Default()
+		return d.Knobs()
+	}
+	return e.cfg.Knobs()
 }
 
 // Store returns the store the engine reads.
@@ -92,14 +152,30 @@ type Plan struct {
 	Bounds        []string // one line per bounded index field
 	Stages        []string // the operators after the source, in order
 	EstimatedRows int64    // documents the source is expected to read
+	// Executor is how the source reads: "covered" for an index-only scan;
+	// time-series plans set "rows", "block" or "headers". Empty for an
+	// ordinary plan, which EXPLAIN then leaves out.
+	Executor string
+	// Workers is the number of block-executor workers a time-series plan
+	// runs on; 0 for every other plan.
+	Workers int
+	// Aliases are the field aliases the plan resolved, in first-use order
+	// (alias.go); EXPLAIN lists them under "aliases". Nil when the
+	// command named no alias.
+	Aliases []catalog.Alias
 
+	why   string // why a time-series plan runs on one worker, for EXPLAIN
 	e     *Engine
 	opts  Options
 	build func(x *Exec) (Operator, error)
 }
 
 // Explain returns the plan as NIL.EXPLAIN and DOC.* EXPLAIN reply it: a
-// map {plan, index, bounds, stages, estimatedRows} (a flat array in RESP2).
+// map {plan, index, bounds, stages, estimatedRows} (a flat array in RESP2),
+// with executor after plan when the plan sets one, and for a time-series
+// plan workers after executor: "4", or "1 (<reason>)" when it runs on one.
+// A plan that resolved field aliases ends with aliases, a map from each
+// alias, spelled as added, to its stored path, in first-use order.
 func (p *Plan) Explain() resp.Reply {
 	index := resp.Null()
 	if p.Index != "" {
@@ -113,13 +189,31 @@ func (p *Plan) Explain() resp.Reply {
 	for i, s := range p.Stages {
 		stages[i] = resp.Str(s)
 	}
-	return resp.Map(
-		resp.Str("plan"), resp.Str(p.Source),
+	kv := []resp.Reply{resp.Str("plan"), resp.Str(p.Source)}
+	if p.Executor != "" {
+		kv = append(kv, resp.Str("executor"), resp.Str(p.Executor))
+	}
+	if p.Workers > 0 {
+		w := strconv.Itoa(p.Workers)
+		if p.why != "" {
+			w += " (" + p.why + ")"
+		}
+		kv = append(kv, resp.Str("workers"), resp.Str(w))
+	}
+	kv = append(kv,
 		resp.Str("index"), index,
 		resp.Str("bounds"), resp.Array(bounds...),
 		resp.Str("stages"), resp.Array(stages...),
 		resp.Str("estimatedRows"), resp.Int(p.EstimatedRows),
 	)
+	if len(p.Aliases) > 0 {
+		al := make([]resp.Reply, 0, 2*len(p.Aliases))
+		for _, a := range p.Aliases {
+			al = append(al, resp.Str(a.Name), resp.Str(a.Path))
+		}
+		kv = append(kv, resp.Str("aliases"), resp.Map(al...))
+	}
+	return resp.Map(kv...)
 }
 
 // Options returns the options the plan was made with.
@@ -201,7 +295,7 @@ func (r *Run) Done() bool { return r.done }
 func (r *Run) SetReader(rd store.Reader) { r.x.r = rd }
 
 // Rows returns the number of documents the run has read.
-func (r *Run) Rows() int64 { return r.x.rows }
+func (r *Run) Rows() int64 { return r.x.Rows() }
 
 // Bytes returns the key and value bytes the run has read.
 func (r *Run) Bytes() int64 { return r.x.bytes }

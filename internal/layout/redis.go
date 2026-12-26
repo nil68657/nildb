@@ -37,10 +37,15 @@ const (
 	TList   Type = 3
 	TSet    Type = 4
 	TZSet   Type = 5
+	// TTimeSeries is a TS.* key. Its metadata has the collection layout
+	// with size 0; its version is the series' entity version, and its
+	// samples live in the ts column family, not in sub.
+	TTimeSeries Type = 6
 )
 
 // String returns the name Redis's TYPE command replies with: "string",
-// "hash", "list", "set" or "zset"; "none" for the zero Type.
+// "hash", "list", "set", "zset" or, as RedisTimeSeries names its module
+// type, "TSDB-TYPE"; "none" for the zero Type.
 func (t Type) String() string {
 	switch t {
 	case 0:
@@ -55,13 +60,16 @@ func (t Type) String() string {
 		return "set"
 	case TZSet:
 		return "zset"
+	case TTimeSeries:
+		return "TSDB-TYPE"
 	}
 	return fmt.Sprintf("Type(%d)", uint8(t))
 }
 
-// IsCollection reports whether t keeps its elements under a version in the
-// sub column family (hash, list, set, zset).
-func (t Type) IsCollection() bool { return t >= THash && t <= TZSet }
+// IsCollection reports whether t's metadata carries a version and a
+// version-map entry: a hash, list, set or zset, whose elements live in
+// sub under that version, or a time series, which has no sub entries.
+func (t Type) IsCollection() bool { return t >= THash && t <= TTimeSeries }
 
 // LayoutVersion is the value of bits 4-7 of the metadata flags byte.
 // DecodeMeta refuses any other.
@@ -99,25 +107,26 @@ func SplitMetaKey(k []byte) (db uint8, key []byte, ok bool) {
 //	string         | flags (1) | expire_ms (8) | payload (n) |
 //	hash/set/zset  | flags (1) | expire_ms (8) | version (8) | size (8) |
 //	list           | flags (1) | expire_ms (8) | version (8) | size (8) | head (8) | tail (8) |
+//	time series    | flags (1) | expire_ms (8) | version (8) | size = 0 (8) |
 type Meta struct {
 	Type       Type
 	ExpireMS   int64  // absolute Unix ms; 0 means no expiry
 	Version    uint64 // collections only
-	Size       int64  // collections only: element count
+	Size       int64  // collections only: element count; 0 for a time series
 	Head, Tail uint64 // lists only
 	Payload    []byte // strings only; DecodeMeta returns a view into its input
 }
 
 // Encode appends the metadata value. Fields that the type does not store
-// are ignored. A Type outside TString..TZSet writes only the 9-byte header,
-// which DecodeMeta rejects.
+// are ignored. A Type outside TString..TTimeSeries writes only the 9-byte
+// header, which DecodeMeta rejects.
 func (m Meta) Encode(dst []byte) []byte {
 	dst = append(dst, byte(m.Type)&0x0F|LayoutVersion<<4)
 	dst = binary.BigEndian.AppendUint64(dst, uint64(m.ExpireMS))
 	switch m.Type {
 	case TString:
 		return append(dst, m.Payload...)
-	case THash, TSet, TZSet, TList:
+	case THash, TSet, TZSet, TList, TTimeSeries:
 		dst = binary.BigEndian.AppendUint64(dst, m.Version)
 		dst = binary.BigEndian.AppendUint64(dst, uint64(m.Size))
 		if m.Type == TList {
@@ -142,7 +151,7 @@ func DecodeMeta(v []byte) (Meta, error) {
 	case TString:
 		m.Payload = v[StringHeaderLen:]
 		return m, nil
-	case THash, TSet, TZSet:
+	case THash, TSet, TZSet, TTimeSeries:
 	case TList:
 		want = ListMetaLen
 	default:

@@ -725,7 +725,9 @@ func TestPipelineErrors(t *testing.T) {
 func TestGroupMemoryCap(t *testing.T) {
 	e, c := aggEnv(t)
 	const limit = 50 << 10
-	_, _, err := e.aggregate(c, `[{"$group": {"_id": "$_id", "all": {"$push": "$$ROOT"}}}]`, Options{MaxMem: limit})
+	// Grouping by _id over a rowscan streams (op_group_stream.go); this
+	// test is about the hash $group, so it turns streaming off.
+	_, _, err := e.aggregate(c, `[{"$group": {"_id": "$_id", "all": {"$push": "$$ROOT"}}}]`, Options{MaxMem: limit, disable: rewriteStream})
 	want := fmt.Sprintf("ERR $group exceeded memory limit of %d bytes (allowDiskUse is not supported)", limit)
 	if err == nil || err.Error() != want {
 		t.Fatalf("error %v, want %q", err, want)

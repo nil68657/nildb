@@ -31,17 +31,17 @@ var (
 	mongoAccumulators = map[string]bool{"$stdDevPop": true, "$stdDevSamp": true, "$mergeObjects": true, "$top": true, "$topN": true, "$bottom": true, "$bottomN": true, "$firstN": true, "$lastN": true, "$maxN": true, "$minN": true, "$median": true, "$percentile": true, "$accumulator": true, "$concatArrays": true, "$setUnion": true}
 )
 
-func parseGroupStage(arg bson.RawValue) (*stage, error) {
-	g, err := parseGroup(arg)
+func parseGroupStage(arg bson.RawValue, cc *compileCtx) (*stage, error) {
+	g, err := parseGroup(arg, cc)
 	if err != nil {
 		return nil, err
 	}
-	return &stage{label: "$group", build: func(x *Exec, in Operator) (Operator, error) {
+	return &stage{label: "$group", group: g, build: func(x *Exec, in Operator) (Operator, error) {
 		return &groupOp{x: x, in: in, spec: g, index: make(map[string]int)}, nil
 	}}, nil
 }
 
-func parseGroup(arg bson.RawValue) (*groupSpec, error) {
+func parseGroup(arg bson.RawValue, cc *compileCtx) (*groupSpec, error) {
 	if arg.Type != bson.TypeEmbeddedDocument {
 		return nil, exprErr(15947, "a group's fields must be specified in an object")
 	}
@@ -50,7 +50,7 @@ func parseGroup(arg bson.RawValue) (*groupSpec, error) {
 	for e, ok := it.next(); ok; e, ok = it.next() {
 		name := string(e.name)
 		if name == "_id" {
-			id, err := compileExpr(e.value())
+			id, err := compileExpr(e.value(), cc)
 			if err != nil {
 				return nil, err
 			}
@@ -89,7 +89,7 @@ func parseGroup(arg bson.RawValue) (*groupSpec, error) {
 			if acc.typ == bson.TypeArray {
 				return nil, exprErr(40237, "The %s accumulator is a unary operator", op)
 			}
-			ex, err := compileExpr(acc.value())
+			ex, err := compileExpr(acc.value(), cc)
 			if err != nil {
 				return nil, err
 			}
@@ -132,6 +132,70 @@ type group struct {
 
 const groupOverhead = 96
 
+// key evaluates the group _id of one row: the keyenc bytes groups are
+// keyed by, and the value, null for a missing result.
+func (s *groupSpec) key(d bson.Raw) ([]byte, bson.RawValue, error) {
+	idv, err := s.id.eval(d)
+	if err != nil {
+		return nil, bson.RawValue{}, err
+	}
+	if idv.Type == 0 {
+		idv = nullV
+	}
+	key, err := keyenc.Encode(nil, idv)
+	if err != nil {
+		if errors.Is(err, keyenc.ErrUnsupported) {
+			return nil, bson.RawValue{}, errDecimal
+		}
+		return nil, bson.RawValue{}, exprErr(doc.CodeBadValue, "cannot group by a malformed value")
+	}
+	return key, idv, nil
+}
+
+// open returns a new group for key and id with fresh accumulators, and the
+// bytes it costs before any row.
+func (s *groupSpec) open(key []byte, idv bson.RawValue) (*group, int64) {
+	g := &group{key: key, id: bson.RawValue{Type: idv.Type, Value: clone(idv.Value)}, accs: make([]accumulator, len(s.fields))}
+	for i, f := range s.fields {
+		g.accs[i] = newAccumulator(f.op)
+	}
+	return g, int64(2*len(key) + len(idv.Value) + groupOverhead + 48*len(s.fields))
+}
+
+// add folds the row d into g, calling grow with each accumulator's growth.
+func (s *groupSpec) add(g *group, d bson.Raw, grow func(int64) error) error {
+	for i, f := range s.fields {
+		var v bson.RawValue
+		if f.expr != nil {
+			var err error
+			if v, err = f.expr.eval(d); err != nil {
+				return err
+			}
+		}
+		delta, err := g.accs[i].add(v)
+		if err != nil {
+			return err
+		}
+		if delta != 0 {
+			if err := grow(delta); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// result builds the output document of g.
+func (s *groupSpec) result(g *group) Row {
+	var w builder
+	w.begin()
+	w.elem("_id", g.id)
+	for i, f := range s.fields {
+		w.elem(f.name, g.accs[i].result())
+	}
+	return Row{Doc: w.end(), ID: g.key}
+}
+
 func (o *groupOp) grow(g *group, n int64) error {
 	g.cost += n
 	o.charged += n
@@ -154,50 +218,23 @@ func (o *groupOp) fill() error {
 				return err
 			}
 		}
-		idv, err := o.spec.id.eval(r.Doc)
+		key, idv, err := o.spec.key(r.Doc)
 		if err != nil {
 			return err
 		}
-		if idv.Type == 0 {
-			idv = nullV
-		}
-		key, err := keyenc.Encode(nil, idv)
-		if err != nil {
-			if errors.Is(err, keyenc.ErrUnsupported) {
-				return errDecimal
-			}
-			return exprErr(doc.CodeBadValue, "cannot group by a malformed value")
-		}
 		gi, seen := o.index[string(key)]
 		if !seen {
-			g := &group{key: key, id: bson.RawValue{Type: idv.Type, Value: clone(idv.Value)}, accs: make([]accumulator, len(o.spec.fields))}
-			for i, f := range o.spec.fields {
-				g.accs[i] = newAccumulator(f.op)
-			}
+			g, cost := o.spec.open(key, idv)
 			gi = len(o.groups)
 			o.index[string(key)] = gi
 			o.groups = append(o.groups, g)
-			if err := o.grow(g, int64(2*len(key)+len(idv.Value)+groupOverhead+48*len(o.spec.fields))); err != nil {
+			if err := o.grow(g, cost); err != nil {
 				return err
 			}
 		}
 		g := o.groups[gi]
-		for i, f := range o.spec.fields {
-			var v bson.RawValue
-			if f.expr != nil {
-				if v, err = f.expr.eval(r.Doc); err != nil {
-					return err
-				}
-			}
-			delta, err := g.accs[i].add(v)
-			if err != nil {
-				return err
-			}
-			if delta != 0 {
-				if err := o.grow(g, delta); err != nil {
-					return err
-				}
-			}
+		if err := o.spec.add(g, r.Doc, func(d int64) error { return o.grow(g, d) }); err != nil {
+			return err
 		}
 	}
 }
@@ -217,15 +254,9 @@ func (o *groupOp) Next() (Row, bool, error) {
 	g := o.groups[o.pos]
 	o.groups[o.pos] = nil
 	o.pos++
-	var w builder
-	w.begin()
-	w.elem("_id", g.id)
-	for i, f := range o.spec.fields {
-		w.elem(f.name, g.accs[i].result())
-	}
 	o.x.mem.Shrink(g.cost)
 	o.charged -= g.cost
-	return Row{Doc: w.end(), ID: g.key}, true, nil
+	return o.spec.result(g), true, nil
 }
 
 func (o *groupOp) release() {

@@ -37,12 +37,21 @@ func indexRange(ix *catalog.Index) store.RangeDelete {
 }
 
 // dropRanges returns the keyspaces a drop removes. The catalog never
-// issues id MaxUint32, so every range has an upper bound.
-func dropRanges(drop catalog.Drop) []store.RangeDelete {
+// issues id MaxUint32, so every range has an upper bound. A time-series
+// collection's rows live in the ts column family under its coll_id
+// (design 4.8): its whole ts range goes in the same batch as the catalog
+// records, except on pgheap, where one range delete would hold the
+// writer lock for 0.34 µs per key, so tsstore.DropCollection deletes it
+// in sub-ranges after this batch commits.
+func dropRanges(drop catalog.Drop, engine string) []store.RangeDelete {
 	var ranges []store.RangeDelete
 	if drop.Whole {
 		lo, hi := layout.IDBounds(drop.Coll.ID)
 		ranges = append(ranges, store.RangeDelete{CF: store.CFDoc, Lo: lo, Hi: hi})
+		if drop.Coll.TimeSeries() != nil && engine != store.EnginePgHeap {
+			lo, hi := layout.TSCollBounds(drop.Coll.ID)
+			ranges = append(ranges, store.RangeDelete{CF: store.CFTS, Lo: lo, Hi: hi})
+		}
 	}
 	for _, ix := range drop.Indexes {
 		ranges = append(ranges, indexRange(ix))
@@ -51,7 +60,7 @@ func dropRanges(drop catalog.Drop) []store.RangeDelete {
 }
 
 func (d *Store) runDrop(drop catalog.Drop) error {
-	ranges := dropRanges(drop)
+	ranges := dropRanges(drop, d.st.Engine())
 	if err := d.st.DeleteRanges(ranges, drop.Records); err != nil {
 		d.cat.AbortDrop(drop)
 		return err

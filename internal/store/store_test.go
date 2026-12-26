@@ -43,11 +43,17 @@ func TestOpenCloseTwice(t *testing.T) {
 	}
 }
 
-func TestEightColumnFamilies(t *testing.T) {
+func TestNineColumnFamilies(t *testing.T) {
 	s := openTest(t, nil)
-	want := []string{"default", "meta", "sub", "zscore", "doc", "idx", "geo", "col"}
+	want := []string{"default", "meta", "sub", "zscore", "doc", "idx", "geo", "col", "ts"}
 	if got := s.CFNames(); !slices.Equal(got, want) {
 		t.Fatalf("CFNames = %v, want %v", got, want)
+	}
+	if CFTS != 8 || NumCFs != 9 {
+		t.Fatalf("CFTS = %d, NumCFs = %d; want 8 and 9", CFTS, NumCFs)
+	}
+	if !s.hasCF(CFTS) {
+		t.Fatal("a read-write open lacks ts")
 	}
 	for i, name := range want {
 		cf, ok := ParseCF(name)
@@ -66,15 +72,8 @@ func TestEightColumnFamilies(t *testing.T) {
 	}
 	t.Run("rocksdb families", func(t *testing.T) {
 		rocksOnly(t, "lists the column families with grocksdb")
-		got, err := grocksdb.ListColumnFamilies(grocksdb.NewDefaultOptions(), s.Config().Dir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		slices.Sort(got)
-		sorted := slices.Clone(want)
-		slices.Sort(sorted)
-		if !slices.Equal(got, sorted) {
-			t.Fatalf("ListColumnFamilies = %v, want %v", got, sorted)
+		if got := rocksFamilyNames(t, s.Config().Dir); !slices.Equal(got, sortedNames(want)) {
+			t.Fatalf("ListColumnFamilies = %v, want %v", got, sortedNames(want))
 		}
 		for i, name := range want {
 			if h := s.Handle(CF(i)).(*grocksdb.ColumnFamilyHandle); h.Name() != name {
@@ -82,6 +81,263 @@ func TestEightColumnFamilies(t *testing.T) {
 			}
 		}
 	})
+}
+
+func sortedNames(names []string) []string {
+	out := slices.Clone(names)
+	slices.Sort(out)
+	return out
+}
+
+// rocksFamilyNames lists a RocksDB directory's column families, sorted.
+func rocksFamilyNames(t *testing.T, dir string) []string {
+	t.Helper()
+	opts := grocksdb.NewDefaultOptions()
+	defer opts.Destroy()
+	got, err := grocksdb.ListColumnFamilies(opts, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(got)
+	return got
+}
+
+// eightFamilyRows are what writeEightFamilyDir stores, one per family it
+// writes.
+var eightFamilyRows = map[CF][2]string{
+	CFMeta: {"\x00k", "meta value"},
+	CFDoc:  {"\x00\x00\x00\x01id", "row"},
+}
+
+// writeEightFamilyDir writes a database as the binaries before CFTS did:
+// the eight older families, the layout marker and eightFamilyRows. It also
+// checkpoints that store into cp, which then has eight families too.
+func writeEightFamilyDir(t *testing.T) (cfg Config, cp string) {
+	t.Helper()
+	if testing.Short() {
+		t.Skip("opens the engine")
+	}
+	legacyFamilies = true
+	defer func() { legacyFamilies = false }()
+	cfg = testConfig(t, nil)
+	s, err := Open(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if s.hasCF(CFTS) {
+		t.Fatal("legacyFamilies opened ts")
+	}
+	txn := s.Begin()
+	for cf, kv := range eightFamilyRows {
+		txn.Put(cf, []byte(kv[0]), []byte(kv[1]))
+	}
+	commit(t, txn)
+	txn = s.Begin()
+	txn.Put(CFTS, []byte("k"), []byte("v"))
+	if err := txn.Commit(); err == nil || !strings.Contains(err.Error(), "column family ts does not exist") {
+		t.Fatalf("write to ts in an eight-family store: %v", err)
+	}
+	cp = filepath.Join(t.TempDir(), "cp")
+	if err := s.Checkpoint(cp); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if TestEngine() == EngineRocksDB {
+		eight := sortedNames(cfNames[:CFTS])
+		for _, dir := range []string{cfg.Dir, cp} {
+			if got := rocksFamilyNames(t, dir); !slices.Equal(got, eight) {
+				t.Fatalf("%s has families %v, want %v", dir, got, eight)
+			}
+		}
+	}
+	return cfg, cp
+}
+
+func wantEightFamilyRows(t *testing.T, r Reader) {
+	t.Helper()
+	for cf, kv := range eightFamilyRows {
+		wantValue(t, r, cf, []byte(kv[0]), []byte(kv[1]))
+	}
+}
+
+// TestEightFamilyDirectoryGainsTS opens a directory written before CFTS
+// read-write: the open creates ts, the old rows stay, and ts takes writes.
+func TestEightFamilyDirectoryGainsTS(t *testing.T) {
+	cfg, _ := writeEightFamilyDir(t)
+	for round := range 2 {
+		s, err := Open(cfg)
+		if err != nil {
+			t.Fatalf("Open round %d: %v", round, err)
+		}
+		if !s.hasCF(CFTS) {
+			t.Fatalf("Open round %d did not open ts", round)
+		}
+		wantEightFamilyRows(t, s)
+		if round == 0 {
+			txn := s.Begin()
+			txn.Put(CFTS, layout.TSEpochKey(1), []byte{0, 0, 0, 1})
+			commit(t, txn)
+		}
+		wantValue(t, s, CFTS, layout.TSEpochKey(1), []byte{0, 0, 0, 1})
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if TestEngine() == EngineRocksDB {
+		if got, want := rocksFamilyNames(t, cfg.Dir), sortedNames(cfNames[:]); !slices.Equal(got, want) {
+			t.Errorf("families after the read-write open = %v, want %v", got, want)
+		}
+	}
+}
+
+// wantEmptyTS checks every read path of r on CFTS finds nothing.
+func wantEmptyTS(t *testing.T, r Reader) {
+	t.Helper()
+	key := layout.TSEpochKey(1)
+	wantAbsent(t, r, CFTS, key)
+	if ok, err := r.GetPinned(CFTS, key, func([]byte) error {
+		t.Error("GetPinned on ts called fn")
+		return nil
+	}); ok || err != nil {
+		t.Errorf("GetPinned on ts = %v, %v", ok, err)
+	}
+	vals, err := r.MultiGet(CFTS, [][]byte{key, []byte("x")})
+	if err != nil || len(vals) != 2 || vals[0] != nil || vals[1] != nil {
+		t.Errorf("MultiGet on ts = %q, %v; want two nils", vals, err)
+	}
+	for _, bounds := range [][2][]byte{{nil, nil}, {[]byte{0}, []byte{0xff}}} {
+		it := r.Iter(CFTS, bounds[0], bounds[1], IterOpts{TotalOrderSeek: true})
+		it.SeekToFirst()
+		first := it.Valid()
+		it.SeekToLast()
+		last := it.Valid()
+		it.Seek(key)
+		seek := it.Valid()
+		if first || last || seek || it.Err() != nil || it.Key() != nil {
+			t.Errorf("iterator over ts [%x, %x): valid %v %v %v, err %v", bounds[0], bounds[1], first, last, seek, it.Err())
+		}
+		it.Close()
+	}
+}
+
+// TestReadOnlyWithoutTS opens a directory from before CFTS, and a
+// checkpoint of it, read-only: the open creates no family and serves ts as
+// empty.
+func TestReadOnlyWithoutTS(t *testing.T) {
+	cfg, cp := writeEightFamilyDir(t)
+	for _, dir := range []string{cp, cfg.Dir} {
+		for round := range 2 {
+			ro, err := OpenReadOnly(Config{Dir: dir, Engine: cfg.Engine, BlockCacheBytes: 8 << 20, WriteBufferBytes: 16 << 20})
+			if err != nil {
+				t.Fatalf("OpenReadOnly(%s) round %d: %v", dir, round, err)
+			}
+			// A second read-only open finds ts still missing: the first
+			// created nothing.
+			if ro.hasCF(CFTS) {
+				t.Fatalf("OpenReadOnly(%s) round %d found ts", dir, round)
+			}
+			wantEightFamilyRows(t, ro)
+			wantEmptyTS(t, ro)
+			lease, err := ro.Lease("readonly", 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantEmptyTS(t, ro.At(lease))
+			ro.Release(lease)
+			if v, ok := ro.Property(CFTS, "rocksdb.estimate-num-keys"); ok {
+				t.Errorf("Property on ts = %q, want none", v)
+			}
+			if n, ok := ro.IntProperty(CFTS, "rocksdb.estimate-num-keys"); ok {
+				t.Errorf("IntProperty on ts = %d, want none", n)
+			}
+			if sizes, err := ro.ApproxSizes(CFTS, [][2][]byte{{{0}, {0xff}}}); err != nil || len(sizes) != 1 || sizes[0] != 0 {
+				t.Errorf("ApproxSizes on ts = %v, %v", sizes, err)
+			}
+
+			txn := ro.Begin()
+			wantEmptyTS(t, txn)
+			txn.Put(CFTS, []byte("k"), []byte("v"))
+			if err := txn.Commit(); err == nil {
+				t.Error("a write to ts on a read-only store succeeded")
+			}
+			// EXEC's transaction reads its own writes, ts included, and
+			// cannot commit them.
+			itx := ro.BeginIndexed()
+			itx.Put(CFTS, []byte("k"), []byte("v"))
+			wantValue(t, itx, CFTS, []byte("k"), []byte("v"))
+			wantAbsent(t, itx, CFTS, []byte("other"))
+			if err := itx.Commit(); err == nil {
+				t.Error("an indexed write to ts on a read-only store succeeded")
+			}
+			if err := ro.Close(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if TestEngine() == EngineRocksDB {
+			if got, want := rocksFamilyNames(t, dir), sortedNames(cfNames[:CFTS]); !slices.Equal(got, want) {
+				t.Errorf("%s gained a family under read-only opens: %v", dir, got)
+			}
+		}
+	}
+}
+
+// TestReadOnlyWithTS opens a checkpoint of a nine-family store read-only.
+func TestReadOnlyWithTS(t *testing.T) {
+	s := openTest(t, nil)
+	txn := s.Begin()
+	txn.Put(CFTS, layout.TSEpochKey(7), []byte{0, 0, 0, 3})
+	txn.Put(CFDoc, []byte("\x00\x00\x00\x07id"), []byte("row"))
+	commit(t, txn)
+	cp := filepath.Join(t.TempDir(), "cp")
+	if err := s.Checkpoint(cp); err != nil {
+		t.Fatal(err)
+	}
+	ro, err := OpenReadOnly(Config{Dir: cp, Engine: s.Engine(), BlockCacheBytes: 8 << 20, WriteBufferBytes: 16 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ro.Close()
+	if !ro.hasCF(CFTS) {
+		t.Fatal("read-only open of a nine-family checkpoint lacks ts")
+	}
+	wantValue(t, ro, CFTS, layout.TSEpochKey(7), []byte{0, 0, 0, 3})
+	wantValue(t, ro, CFDoc, []byte("\x00\x00\x00\x07id"), []byte("row"))
+	it := ro.Iter(CFTS, nil, nil, IterOpts{})
+	defer it.Close()
+	it.SeekToFirst()
+	if got := collect(t, it, true); len(got) != 1 || got[0] != string(layout.TSEpochKey(7)) {
+		t.Errorf("ts in the checkpoint holds %q", got)
+	}
+}
+
+// TestReadOnlyNeedsOlderFamilies refuses a read-only open of a RocksDB
+// directory that lacks one of the eight families before ts.
+func TestReadOnlyNeedsOlderFamilies(t *testing.T) {
+	rocksOnly(t, "writes the directory with grocksdb")
+	if testing.Short() {
+		t.Skip("opens RocksDB")
+	}
+	dir := t.TempDir()
+	opts := grocksdb.NewDefaultOptions()
+	opts.SetCreateIfMissing(true)
+	db, err := grocksdb.OpenDb(opts, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wo := grocksdb.NewDefaultWriteOptions()
+	if err := db.Put(wo, layout.LayoutMarkerKey, []byte(layout.LayoutMarker)); err != nil {
+		t.Fatal(err)
+	}
+	wo.Destroy()
+	db.Close()
+	opts.Destroy()
+	_, err = OpenReadOnly(Config{Dir: dir, BlockCacheBytes: 8 << 20})
+	if err == nil || !strings.Contains(err.Error(), `has no column family "meta"; a read-only open may miss only ts`) {
+		t.Fatalf("OpenReadOnly of a one-family directory: %v", err)
+	}
 }
 
 func TestEngineMarker(t *testing.T) {

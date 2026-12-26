@@ -159,7 +159,8 @@ func (s *Store) LatestSeq() uint64 {
 	return s.kv.latestSeq()
 }
 
-// CFNames returns the eight column family names in CF order.
+// CFNames returns the NumCFs (nine) column family names in CF order, ts
+// last.
 func (s *Store) CFNames() []string {
 	out := make([]string, NumCFs)
 	copy(out, cfNames[:])

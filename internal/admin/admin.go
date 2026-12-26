@@ -121,7 +121,8 @@ func parseCF(b []byte) (store.CF, resp.Reply) {
 	return cf, nil
 }
 
-// allCFs lists the eight column families in store order.
+// allCFs lists the store.NumCFs (nine) column families in store order, ts
+// last.
 func allCFs() []store.CF {
 	cfs := make([]store.CF, store.NumCFs)
 	for i := range cfs {

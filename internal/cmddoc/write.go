@@ -34,7 +34,8 @@ type insertDoc struct {
 
 // insertKeys parses DOC.INSERT ns doc [doc ...] [ORDERED yes|no], creates
 // the collection when it does not exist, and locks the collection shared
-// plus each document's _id stripe.
+// plus each document's _id stripe. A time-series collection takes the
+// path of design 4.1 instead (tsInsertKeys).
 func (h *handlers) insertKeys(_ *command.KeyCtx, args [][]byte) ([]store.LockKey, any, error) {
 	rest := args[2:]
 	p := &insertArgs{ordered: true}
@@ -51,6 +52,13 @@ func (h *handlers) insertKeys(_ *command.KeyCtx, args [][]byte) ([]store.LockKey
 	if len(rest) == 0 {
 		return nil, nil, command.Fail(resp.ErrArity("doc.insert"))
 	}
+	ns := string(args[1])
+	if rep := refuseRedisNS(ns); rep != nil {
+		return nil, nil, command.Fail(rep)
+	}
+	if coll, ok := h.cat.Resolve(ns); ok && coll.TimeSeries() != nil {
+		return h.tsInsertKeys(coll, rest, p.ordered)
+	}
 	for _, a := range rest {
 		raw, err := doc.ParseEJSON(a)
 		if err != nil {
@@ -59,9 +67,13 @@ func (h *handlers) insertKeys(_ *command.KeyCtx, args [][]byte) ([]store.LockKey
 		row, id, err := doc.ValidateInsert(raw)
 		p.docs = append(p.docs, insertDoc{row: row, id: id, err: err})
 	}
-	coll, _, err := h.cat.Ensure(string(args[1]))
+	coll, _, err := h.cat.Ensure(ns)
 	if err != nil {
 		return nil, nil, fail(err)
+	}
+	if coll.TimeSeries() != nil {
+		// DOC.CREATE ... TIMESERIES ran after the Resolve above.
+		return h.tsInsertKeys(coll, rest, p.ordered)
 	}
 	p.coll = coll
 	keys := []store.LockKey{catalog.CollLock(coll.ID, false)}
@@ -80,6 +92,9 @@ func (h *handlers) insertKeys(_ *command.KeyCtx, args [][]byte) ([]store.LockKey
 // unique-value stripes are taken here, under the collection lock, and
 // held until the executor has committed.
 func (h *handlers) insert(c *command.Ctx, _ [][]byte) resp.Reply {
+	if p, ok := c.Parsed.(*tsInsertArgs); ok {
+		return h.tsInsert(c, p)
+	}
 	p := c.Parsed.(*insertArgs)
 	var rows []bson.Raw
 	for _, d := range p.docs {
@@ -129,6 +144,7 @@ type writeArgs struct {
 	upsert bool
 	id     bson.RawValue // the _id the filter pins, when byID
 	byID   bool
+	ts     *tsDeleteArgs // DOC.DELETE on a time-series collection
 }
 
 // writeKeys parses DOC.UPDATE ns filter update [MULTI] [UPSERT],
@@ -136,7 +152,9 @@ type writeArgs struct {
 // single-document write whose filter pins _id locks the collection shared
 // and the document's stripe; every other write locks the collection
 // exclusive, since the documents it touches are known only after reading.
-// UPSERT creates the collection.
+// UPSERT creates the collection. On a time-series collection DOC.UPDATE
+// and DOC.REPLACE are refused and DOC.DELETE takes the path of design 4.9
+// (tsDeleteKeys).
 func (h *handlers) writeKeys(op writeOp) command.KeysFunc {
 	return func(_ *command.KeyCtx, args [][]byte) ([]store.LockKey, any, error) {
 		p := &writeArgs{}
@@ -172,6 +190,9 @@ func (h *handlers) writeKeys(op writeOp) command.KeysFunc {
 			return nil, nil, fail(errMultiRepl)
 		}
 		ns := string(args[1])
+		if rep := refuseRedisNS(ns); rep != nil {
+			return nil, nil, command.Fail(rep)
+		}
 		if p.upsert {
 			if p.coll, _, err = h.cat.Ensure(ns); err != nil {
 				return nil, nil, fail(err)
@@ -180,6 +201,12 @@ func (h *handlers) writeKeys(op writeOp) command.KeysFunc {
 			p.coll = coll
 		} else {
 			return nil, p, nil
+		}
+		if p.coll.TimeSeries() != nil {
+			if op != opDelete {
+				return nil, nil, command.Fail(refuseTSUpdate(op, ns))
+			}
+			return h.tsDeleteKeys(p)
 		}
 		if id, ok := idEquality(p.filter); ok && !p.multi {
 			if ks, err := docstore.IDKey(id); err == nil {
@@ -352,6 +379,9 @@ func (h *handlers) delete(c *command.Ctx, _ [][]byte) resp.Reply {
 	p := c.Parsed.(*writeArgs)
 	if p.coll == nil {
 		return deleteReply(0)
+	}
+	if p.ts != nil {
+		return h.tsDelete(c, p)
 	}
 	sel, err := h.selectIDs(c, p)
 	if err != nil {

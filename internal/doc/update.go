@@ -23,6 +23,26 @@ type Update struct {
 // IsReplacement reports whether the update is a replacement document.
 func (u *Update) IsReplacement() bool { return u.replacement != nil }
 
+// TopLevelNames returns the first component of every path an operator
+// update writes, each once, in the order the update first names it: the
+// fields of every operator, both the source and the target of $rename.
+// Names inside operator arguments ($pull conditions, $push $sort specs)
+// are not paths and are left out. A collection with field aliases refuses
+// an update when one of these names folds to an alias
+// (docs/design/server-aliases.md 2.9). It returns nil for a replacement,
+// whose body the caller checks as a whole document, and for an update
+// that names no path. The slice is the caller's to keep.
+func (u *Update) TopLevelNames() []string {
+	if u.replacement != nil || u.root == nil || len(u.root.kids) == 0 {
+		return nil
+	}
+	names := make([]string, len(u.root.kids))
+	for _, k := range u.root.kids {
+		names[k.seq] = k.name
+	}
+	return names
+}
+
 type opKind uint8
 
 const (
@@ -76,6 +96,7 @@ type unode struct {
 	kids []*unode
 	idx  map[string]int
 	op   *uop
+	seq  int // position among its siblings in the order the update names them
 }
 
 func (n *unode) child(name string) *unode {
@@ -84,7 +105,7 @@ func (n *unode) child(name string) *unode {
 			return k
 		}
 	}
-	k := &unode{name: name}
+	k := &unode{name: name, seq: len(n.kids)}
 	n.kids = append(n.kids, k)
 	return k
 }

@@ -14,15 +14,25 @@ import (
 // Count returns how many documents of coll match filter, for DOC.COUNT and
 // NIL.COUNT. An empty filter reads the n/<coll_id> counter that docstore
 // updates in every write batch, through the options' reader, so a count
-// under a lease or inside EXEC sees what that reader sees. $near is not
-// allowed here, as in MongoDB's count.
+// under a lease or inside EXEC sees what that reader sees. A filter the
+// chosen index covers counts index entries without fetching a row
+// (scan_covered.go). $near is not allowed here, as in MongoDB's count. A
+// time-series collection, which keeps no counter, sums its header row
+// counts and counts the rows it decodes (design A36). Field aliases in the
+// filter resolve first (alias.go).
 func (e *Engine) Count(coll *catalog.Collection, filter bson.Raw, o Options) (int64, error) {
+	if r := resolverOf(coll); r != nil {
+		filter = resolveFilter(filter, r)
+	}
 	m, err := doc.Compile(filter, geoHooks{})
 	if err != nil {
 		return 0, err
 	}
 	if coll == nil {
 		return 0, nil
+	}
+	if coll.TimeSeries() != nil {
+		return e.tsCount(coll, filter, o)
 	}
 	if m.MatchAll() {
 		r := o.Reader
@@ -35,7 +45,7 @@ func (e *Engine) Count(coll *catalog.Collection, filter bson.Raw, o Options) (in
 		}
 		return n, nil
 	}
-	p, err := e.PlanFind(coll, Find{Filter: filter}, o)
+	p, err := e.planFind(coll, Find{Filter: filter}, o, true)
 	if err != nil {
 		return 0, err
 	}
@@ -63,7 +73,12 @@ func (e *Engine) Count(coll *catalog.Collection, filter bson.Raw, o Options) (in
 // coll that match filter, sorted in BSON order, for DOC.DISTINCT and
 // NIL.DISTINCT. As in MongoDB, the path walks arrays of documents and an
 // array at the end of the path contributes its elements; 1 and 1.0 are one
-// value. The value set is charged to the run's Accountant.
+// value. The value set is charged to the run's Accountant. On a
+// time-series collection a meta path reads the meta values of the entities
+// with rows the filter keeps (design 5.6); any other field reads rows.
+// Field aliases in the field and the filter resolve after the field is
+// checked as written (alias.go), so a refusal quotes the field the client
+// sent.
 func (e *Engine) Distinct(coll *catalog.Collection, field string, filter bson.Raw, o Options) ([]bson.RawValue, error) {
 	if field == "" {
 		return nil, exprErr(40352, "FieldPath cannot be constructed with empty string")
@@ -74,13 +89,25 @@ func (e *Engine) Distinct(coll *catalog.Collection, field string, filter bson.Ra
 			return nil, exprErr(doc.CodeBadValue, "invalid distinct field '%s'", field)
 		}
 	}
+	if r := resolverOf(coll); r != nil {
+		if stored, ok := resolvePath(field, r); ok {
+			parts = strings.Split(stored, ".")
+		}
+		filter = resolveFilter(filter, r)
+	}
 	if _, err := doc.Compile(filter, geoHooks{}); err != nil {
 		return nil, err
 	}
 	if coll == nil {
 		return nil, nil
 	}
-	p, err := e.PlanFind(coll, Find{Filter: filter}, o)
+	if coll.TimeSeries() != nil {
+		vals, ok, err := e.tsDistinct(coll, parts, filter, o)
+		if ok || err != nil {
+			return vals, err
+		}
+	}
+	p, err := e.planFind(coll, Find{Filter: filter}, o, false)
 	if err != nil {
 		return nil, err
 	}
@@ -132,6 +159,37 @@ func (e *Engine) Distinct(coll *catalog.Collection, field string, filter bson.Ra
 		out[i] = v.v
 	}
 	return out, nil
+}
+
+// tsDistinct is Distinct of a meta path on a time-series collection; ok
+// is false when the filter needs rows, which Distinct then reads.
+func (e *Engine) tsDistinct(coll *catalog.Collection, parts []string, filter bson.Raw, o Options) ([]bson.RawValue, bool, error) {
+	type value struct {
+		key []byte
+		v   bson.RawValue
+	}
+	seen := make(map[string]struct{})
+	var vals []value
+	ok, err := e.tsDistinctMeta(coll, parts, filter, o, func(v bson.RawValue) {
+		key, err := keyenc.Encode(nil, v)
+		if err != nil {
+			key = append([]byte{0xFE, byte(v.Type)}, v.Value...)
+		}
+		if _, dup := seen[string(key)]; dup {
+			return
+		}
+		seen[string(key)] = struct{}{}
+		vals = append(vals, value{key, bson.RawValue{Type: v.Type, Value: clone(v.Value)}})
+	})
+	if !ok || err != nil {
+		return nil, ok, err
+	}
+	slices.SortFunc(vals, func(a, b value) int { return bytes.Compare(a.key, b.key) })
+	out := make([]bson.RawValue, len(vals))
+	for i, v := range vals {
+		out[i] = v.v
+	}
+	return out, true, nil
 }
 
 // distinctWalk calls fn with every value path reaches in d under the

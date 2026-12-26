@@ -1,0 +1,12 @@
+-- SQLite's operator precedence: || above *, the < group above the = group, NOT above AND above OR.
+SELECT a || b * c, a = b < c, NOT a = b, - - a, a + NOT b, a IN (1) + 1 FROM t WHERE a OR b AND NOT c
+-- want:
+-- select
+-- result (* (|| a b) c) text="a || b * c"
+-- result (= a (< b c)) text="a = b < c"
+-- result (NOT (= a b)) text="NOT a = b"
+-- result (- (- a)) text="- - a"
+-- result (+ a (NOT b)) text="a + NOT b"
+-- result (+ (IN a 1) 1) text="a IN (1) + 1"
+-- from t
+-- where (OR a (AND b (NOT c)))

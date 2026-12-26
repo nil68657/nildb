@@ -170,7 +170,7 @@ func TestRocksInfoAndProperties(t *testing.T) {
 		}
 	}
 	cfs, _ := info["column_families"].([]any)
-	if got := fmt.Sprint(cfs); got != "[default meta sub zscore doc idx geo col]" {
+	if got := fmt.Sprint(cfs); got != "[default meta sub zscore doc idx geo col ts]" {
 		t.Errorf("column_families = %s", got)
 	}
 	if info["fsync"] != e.Cfg.Fsync || info["statistics"] != "no" || info["readonly"] != "no" ||
@@ -202,7 +202,7 @@ func TestRocksInfoAndProperties(t *testing.T) {
 		t.Errorf("ROCKS.SEQ %d after a write, %d before", after, before)
 	}
 
-	if got := fmt.Sprint(do(t, r2, "ROCKS.CF", "LIST")); got != "[default meta sub zscore doc idx geo col]" {
+	if got := fmt.Sprint(do(t, r2, "ROCKS.CF", "LIST")); got != "[default meta sub zscore doc idx geo col ts]" {
 		t.Errorf("ROCKS.CF LIST = %s", got)
 	}
 	cf := asMap(t, do(t, r3, "ROCKS.CF", "INFO", "META"))
@@ -535,13 +535,38 @@ func TestInfoRocksdbParses(t *testing.T) {
 	if f["rocksdb_version"] != e.Store.EngineVersion() {
 		t.Errorf("rocksdb_version = %q", f["rocksdb_version"])
 	}
-	if f["rocksdb_column_families"] != "default,meta,sub,zscore,doc,idx,geo,col" {
+	if f["rocksdb_column_families"] != "default,meta,sub,zscore,doc,idx,geo,col,ts" {
 		t.Errorf("rocksdb_column_families = %q", f["rocksdb_column_families"])
 	}
-	cfLine := regexp.MustCompile(`^estimate_num_keys=\d+,total_sst_files_size=\d+$`)
+	cfLine := regexp.MustCompile(`^estimate_num_keys=\d+,total_sst_files_size=\d+,num_files_at_level0=\d+$`)
+	stallLine := regexp.MustCompile(`^[a-z0-9_]+=\d+(,[a-z0-9_]+=\d+)*$`)
 	for _, name := range e.Store.CFNames() {
 		if v := f["cf_"+name]; !cfLine.MatchString(v) {
 			t.Errorf("cf_%s = %q", name, v)
+		}
+		stalls, ok := f["cf_"+name+"_write_stalls"]
+		if e.Store.Engine() != store.EngineRocksDB {
+			if ok {
+				t.Errorf("engine %s has cf_%s_write_stalls %q", e.Store.Engine(), name, stalls)
+			}
+			continue
+		}
+		if !stallLine.MatchString(stalls) || !strings.Contains(stalls, "total_stops=0") || !strings.Contains(stalls, "memtable_limit_stops=") {
+			t.Errorf("cf_%s_write_stalls = %q", name, stalls)
+		}
+	}
+	if f["rocksdb_rate_limiter_mode"] != "all-io" || f["rocksdb_rate_limiter_auto_tune"] != "no" ||
+		f["rocksdb_manual_wal_flush"] != "no" || f["rocksdb_is_write_stopped"] != "0" {
+		t.Errorf("INFO rocksdb write-path lines = %q %q %q %q", f["rocksdb_rate_limiter_mode"],
+			f["rocksdb_rate_limiter_auto_tune"], f["rocksdb_manual_wal_flush"], f["rocksdb_is_write_stopped"])
+	}
+	if sstEngine(e.Store) {
+		// The level-0 count comes from the string property; its integer
+		// form reads 0 through grocksdb.
+		do(t, r2, "ROCKS.FLUSH", "CF", "meta")
+		meta := infoFields(t, do(t, r2, "INFO", "rocksdb").(string), "# Rocksdb")["cf_meta"]
+		if strings.HasSuffix(meta, ",num_files_at_level0=0") {
+			t.Errorf("cf_meta after a flush = %q, want level-0 files", meta)
 		}
 	}
 	for _, name := range []string{"block_cache_usage", "block_cache_pinned_usage", "block_cache_capacity",
@@ -566,4 +591,54 @@ func TestInfoRocksdbParses(t *testing.T) {
 	if p["nildb_last_checkpoint_time"] != "0" || p["nildb_last_checkpoint_dir"] != "" {
 		t.Errorf("INFO persistence before any checkpoint = %v", p)
 	}
+}
+
+// TestInfoWriteKnobs starts a server with every write-path knob changed
+// and checks INFO rocksdb reports them, and that INFO server names the
+// zone data and CONFIG GET lists the time-series knobs at their defaults.
+func TestInfoWriteKnobs(t *testing.T) {
+	rocks := store.TestEngine() == store.EngineRocksDB
+	e := spawn(t, func(c *config.Config) {
+		c.RateLimiterMode, c.RateLimiterAutoTune = config.RateLimiterWritesOnly, true
+		if rocks {
+			c.ManualWALFlush, c.Fsync = true, config.FsyncNo
+		}
+	})
+	r2 := e.Client(t, 2)
+	do(t, r2, "SET", "k", "v")
+	f := infoFields(t, do(t, r2, "INFO", "rocksdb").(string), "# Rocksdb")
+	if f["rocksdb_rate_limiter_mode"] != "writes-only" || f["rocksdb_rate_limiter_auto_tune"] != "yes" ||
+		f["rocksdb_manual_wal_flush"] != yesNo(rocks) {
+		t.Errorf("INFO rocksdb = mode %q, auto-tune %q, manual WAL flush %q", f["rocksdb_rate_limiter_mode"],
+			f["rocksdb_rate_limiter_auto_tune"], f["rocksdb_manual_wal_flush"])
+	}
+	if v := do(t, r2, "GET", "k"); v != "v" {
+		t.Errorf("GET under manual-wal-flush = %v", v)
+	}
+
+	srv := infoFields(t, do(t, r2, "INFO", "server").(string), "# Server")
+	if srv["tzdata_version"] != "2026c" {
+		t.Errorf("INFO server tzdata_version = %q, want 2026c", srv["tzdata_version"])
+	}
+
+	got := pairs(t, do(t, r2, "CONFIG", "GET", "nildb.ts-*"))
+	want := map[string]any{
+		"nildb.ts-scan-io-low": "no", "nildb.ts-cache-mb": "256", "nildb.ts-seal-interval": "10",
+		"nildb.ts-seal-grace": "60", "nildb.ts-seal-idle": "30", "nildb.ts-seal-mem-mb": "512", "nildb.ts-agg-workers": "4",
+		"nildb.ts-mrange-max-concurrent": "4", "nildb.ts-mrange-queue-wait": "1",
+		"nildb.ts-retention-interval": "60", "nildb.ts-sweep-interval": "600",
+		"nildb.ts-duplicate-policy": "block", "nildb.ts-retention-policy": "0",
+		"nildb.ts-chunk-size-bytes": "4096", "nildb.ts-encoding": "compressed",
+		"nildb.ts-ignore-max-time-diff": "0", "nildb.ts-ignore-max-val-diff": "0",
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("CONFIG GET nildb.ts-* = %v\nwant %v", got, want)
+	}
+	if v := do(t, r2, "CONFIG", "SET", "nildb.ts-duplicate-policy", "LAST"); v != "OK" {
+		t.Errorf("CONFIG SET nildb.ts-duplicate-policy = %v", v)
+	}
+	if k := e.Cfg.Knobs(); k.TSDuplicatePolicy != "last" {
+		t.Errorf("TSDuplicatePolicy after CONFIG SET = %q", k.TSDuplicatePolicy)
+	}
+	wantErr(t, r2, "ERR CONFIG SET failed", "CONFIG", "SET", "nildb.rate-limiter-mode", "all-io")
 }

@@ -357,3 +357,85 @@ func TestBinaryFlags(t *testing.T) {
 		t.Errorf("log does not name the config file's settings:\n%s", logs)
 	}
 }
+
+// TestBinaryDebugClock starts the binary, which runs run(), with
+// --enable-debug-commands: config.Parse installs an OffsetClock that the
+// server and the store share, so NIL.DEBUG CLOCK-ADVANCE replies +OK and
+// expires a key. Without the flag NIL.DEBUG does not exist.
+func TestBinaryDebugClock(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and runs the nildb binary")
+	}
+	bin := nildbBinary(t)
+	ctx := context.Background()
+	addr := freeAddr(t)
+	p := start(t, bin, addr, "--dir", filepath.Join(t.TempDir(), "data"), "--enable-debug-commands")
+	rdb := client(addr, 2)
+	check(t, "SET PX", rdb.Set(ctx, "short", "lived", 5*time.Second).Val(), nil, "OK")
+	v, err := rdb.Do(ctx, "NIL.DEBUG", "CLOCK-ADVANCE", "1000").Text()
+	check(t, "NIL.DEBUG CLOCK-ADVANCE 1000", v, err, "OK")
+	if ttl, err := rdb.PTTL(ctx, "short").Result(); err != nil || ttl > 4*time.Second || ttl <= 0 {
+		t.Errorf("PTTL after advancing 1 s = %v, %v; want under 4 s", ttl, err)
+	}
+	v, err = rdb.Do(ctx, "NIL.DEBUG", "CLOCK-ADVANCE", "5000").Text()
+	check(t, "NIL.DEBUG CLOCK-ADVANCE 5000", v, err, "OK")
+	if err := rdb.Get(ctx, "short").Err(); !errors.Is(err, goredis.Nil) {
+		t.Errorf("GET after the clock passed the expiry: %v, want nil", err)
+	}
+	info, err := rdb.Info(ctx, "server").Result()
+	if err != nil || !strings.Contains(info, "\r\ntzdata_version:2026c\r\n") {
+		t.Errorf("INFO server lacks tzdata_version:2026c: %v\n%s", err, info)
+	}
+	rdb.Close()
+	p.stop(t, syscall.SIGTERM)
+
+	p = start(t, bin, addr, "--dir", filepath.Join(t.TempDir(), "data"))
+	rdb = client(addr, 2)
+	if err := rdb.Do(ctx, "NIL.DEBUG", "CLOCK-ADVANCE", "1000").Err(); err == nil || !strings.HasPrefix(err.Error(), "ERR unknown command") {
+		t.Errorf("NIL.DEBUG without --enable-debug-commands: %v", err)
+	}
+	rdb.Close()
+	p.stop(t, syscall.SIGTERM)
+}
+
+// TestBinaryManualWALFlush runs the binary with --manual-wal-flush under
+// fsync no, where the WAL ticker writes RocksDB's WAL buffer each second,
+// and checks that writes survive a restart. The Rust engines refuse the
+// flag at startup.
+func TestBinaryManualWALFlush(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and runs the nildb binary")
+	}
+	bin := nildbBinary(t)
+	dir := filepath.Join(t.TempDir(), "data")
+	if store.TestEngine() != store.EngineRocksDB {
+		out, err := exec.Command(bin, "--engine", store.TestEngine(), "--dir", dir, "--manual-wal-flush").CombinedOutput()
+		if err == nil || !strings.Contains(string(out), "manual-wal-flush") {
+			t.Errorf("--manual-wal-flush on %s: %v\n%s", store.TestEngine(), err, out)
+		}
+		return
+	}
+	ctx := context.Background()
+	addr := freeAddr(t)
+	p := start(t, bin, addr, "--dir", dir, "--manual-wal-flush", "--fsync", "no", "--rate-limiter-mode", "writes-only")
+	rdb := client(addr, 2)
+	check(t, "SET", rdb.Set(ctx, "kept", "yes", 0).Val(), nil, "OK")
+	info, err := rdb.Info(ctx, "rocksdb").Result()
+	if err != nil || !strings.Contains(info, "rocksdb_manual_wal_flush:yes\r\n") || !strings.Contains(info, "rocksdb_rate_limiter_mode:writes-only\r\n") {
+		t.Errorf("INFO rocksdb under --manual-wal-flush: %v\n%s", err, info)
+	}
+	rdb.Close()
+	p.stop(t, syscall.SIGTERM)
+
+	p = start(t, bin, addr, "--dir", dir, "--manual-wal-flush", "--fsync", "everysec")
+	rdb = client(addr, 2)
+	v, err := rdb.Get(ctx, "kept").Result()
+	check(t, "GET after restart", v, err, "yes")
+	rdb.Close()
+	p.stop(t, syscall.SIGTERM)
+
+	out, err := exec.Command(bin, "--dir", dir, "--manual-wal-flush", "--fsync", "always").CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "manual-wal-flush: needs fsync everysec or no") {
+		t.Errorf("--manual-wal-flush --fsync always: %v\n%s", err, out)
+	}
+}

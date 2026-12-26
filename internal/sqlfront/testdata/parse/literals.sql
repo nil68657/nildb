@@ -1,0 +1,24 @@
+-- Literal forms: integers, hex, separators, an integer too big for int64, reals, strings, NULL, booleans, current time.
+SELECT 0, 42, 0x1F, 0xFFFFFFFFFFFFFFFF, 1_000, 9223372036854775808, 1.5, .5, 5., 1e3, 2.5E-2, 'x', '', NULL, TRUE, false, CURRENT_DATE, current_time, CURRENT_TIMESTAMP FROM t
+-- want:
+-- select
+-- result 0 text="0"
+-- result 42 text="42"
+-- result 0x1F=31 text="0x1F"
+-- result 0xFFFFFFFFFFFFFFFF=-1 text="0xFFFFFFFFFFFFFFFF"
+-- result 1_000=1000 text="1_000"
+-- result real:9223372036854775808=9.223372036854776e+18 text="9223372036854775808"
+-- result real:1.5 text="1.5"
+-- result real:.5=0.5 text=".5"
+-- result real:5.=5 text="5."
+-- result real:1e3=1000 text="1e3"
+-- result real:2.5E-2=0.025 text="2.5E-2"
+-- result 'x' text="'x'"
+-- result '' text="''"
+-- result NULL text="NULL"
+-- result TRUE text="TRUE"
+-- result FALSE text="false"
+-- result CURRENT_DATE text="CURRENT_DATE"
+-- result CURRENT_TIME text="current_time"
+-- result CURRENT_TIMESTAMP text="CURRENT_TIMESTAMP"
+-- from t

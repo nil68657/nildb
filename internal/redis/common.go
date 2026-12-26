@@ -100,6 +100,7 @@ func newVersion(c *command.Ctx) uint64 { return c.Store.VersionGen().Next(c.Now)
 // reads, unless prev shows the same live version with the same expiry.
 // When prev holds a collection whose version m replaces, its version-map
 // entry is deleted in the same batch, so the filter reclaims its elements.
+// It then calls the registry's key hook for (db, key).
 func writeMeta(c *command.Ctx, db uint8, key []byte, m layout.Meta, prev entry) {
 	c.Txn.Put(store.CFMeta, layout.MetaKey(nil, db, key), m.Encode(nil))
 	if m.Type.IsCollection() && !(prev.live && prev.m.Type == m.Type &&
@@ -110,16 +111,19 @@ func writeMeta(c *command.Ctx, db uint8, key []byte, m layout.Meta, prev entry) 
 	if prev.found && prev.m.Type.IsCollection() && (!m.Type.IsCollection() || prev.m.Version != m.Version) {
 		c.Txn.Delete(store.CFMeta, layout.VersionKey(nil, prev.m.Version))
 	}
+	keyHook(c, db, key)
 }
 
 // deleteKey deletes the metadata of key in db and, for a collection, its
-// version-map entry. The elements stay until the sub-key compaction
-// filter drops them: readers only reach elements through the metadata.
+// version-map entry, then calls the registry's key hook for (db, key).
+// The elements stay until the sub-key compaction filter drops them:
+// readers only reach elements through the metadata.
 func deleteKey(c *command.Ctx, db uint8, key []byte, e entry) {
 	c.Txn.Delete(store.CFMeta, layout.MetaKey(nil, db, key))
 	if e.found && e.m.Type.IsCollection() {
 		c.Txn.Delete(store.CFMeta, layout.VersionKey(nil, e.m.Version))
 	}
+	keyHook(c, db, key)
 }
 
 // coll is a hash, list, set or sorted set that a command reads or

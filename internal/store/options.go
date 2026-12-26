@@ -29,8 +29,9 @@ type dbOptions struct {
 	wbm       *grocksdb.WriteBufferManager
 }
 
-// newDBOptions builds the DB options and the eight CF options of
-// architecture.md section 2.
+// newDBOptions builds the DB options and the nine CF options of
+// architecture.md section 2 and, for ts, decision A29 of
+// aliasing-and-timeseries.md.
 func newDBOptions(cfg Config, meta *metaFilter, sub *subFilter, id *idFilter) *dbOptions {
 	o := &dbOptions{
 		mainCache: grocksdb.NewHyperClockCache(int(cfg.BlockCacheBytes), 0),
@@ -47,8 +48,9 @@ func newDBOptions(cfg Config, meta *metaFilter, sub *subFilter, id *idFilter) *d
 	db.SetMaxOpenFiles(-1)
 	db.SetWALRecoveryMode(grocksdb.PointInTimeRecovery)
 	db.SetMaxTotalWalSize(1 << 30)
-	db.SetManualWALFlush(false)
-	db.SetRateLimiter(grocksdb.NewGenericRateLimiter(cfg.BgIOBytesPerSec, 100_000, 10, grocksdb.RateLimiterModeAllIo, true))
+	db.SetManualWALFlush(cfg.ManualWALFlush)
+	db.SetRateLimiter(grocksdb.NewGenericRateLimiter(cfg.BgIOBytesPerSec, 100_000, 10,
+		rateLimiterMode(cfg.RateLimiterMode), !cfg.RateLimiterNoAutoTune))
 	db.SetWriteBufferManager(o.wbm)
 	if cfg.Statistics {
 		db.EnableStatistics()
@@ -62,9 +64,12 @@ func newDBOptions(cfg Config, meta *metaFilter, sub *subFilter, id *idFilter) *d
 		opts.SetLevelCompactionDynamicLevelBytes(true)
 		opts.SetCompactionPri(grocksdb.KMinOverlappingRatioCompactionPri)
 
-		if cf == CFCol {
+		switch cf {
+		case CFCol:
 			o.colTable(opts)
-		} else {
+		case CFTS:
+			o.tsTable(opts)
+		default:
 			o.rowTable(opts, cf != CFZScore && cf != CFGeo)
 		}
 
@@ -103,8 +108,21 @@ func newDBOptions(cfg Config, meta *metaFilter, sub *subFilter, id *idFilter) *d
 			opts.SetCompression(grocksdb.ZSTDCompression)
 			opts.SetBottommostCompression(grocksdb.ZSTDCompression)
 			opts.SetCompactionFilter(id)
+		case CFTS:
+			// Four memtables, so sealing and WAL-off ingest do not stop on
+			// the two-memtable limit; one compression on every level, so
+			// trivial moves stay possible. No prefix extractor (candidate
+			// B1 of ts-performance-phase2.md 3.3 measured 3% faster seeks
+			// against a 15% bar and was removed), no compaction filter
+			// (retention deletes whole partitions) and no periodic
+			// compaction.
+			opts.SetWriteBufferSize(32 << 20)
+			opts.SetMaxWriteBufferNumber(4)
+			opts.SetCompression(grocksdb.ZSTDCompression)
+			opts.SetBottommostCompression(grocksdb.ZSTDCompression)
+			opts.SetPeriodicCompactionSeconds(0)
 		}
-		if cf != CFDefault && cf != CFCol {
+		if cf != CFDefault && cf != CFCol && cf != CFTS {
 			opts.SetCompressionPerLevel([]grocksdb.CompressionType{
 				grocksdb.NoCompression, grocksdb.NoCompression,
 				grocksdb.LZ4Compression, grocksdb.LZ4Compression,
@@ -112,7 +130,7 @@ func newDBOptions(cfg Config, meta *metaFilter, sub *subFilter, id *idFilter) *d
 				grocksdb.ZSTDCompression,
 			})
 		}
-		if cf != CFDefault {
+		if cf != CFDefault && cf != CFTS {
 			opts.SetPeriodicCompactionSeconds(periodicCompaction)
 		}
 		o.cf[cf] = opts
@@ -135,6 +153,35 @@ func (o *dbOptions) rowTable(opts *grocksdb.Options, wholeKey bool) {
 	t.SetWholeKeyFiltering(wholeKey)
 	opts.SetBlockBasedTableFactory(t)
 	o.bbto = append(o.bbto, t)
+}
+
+// tsTable installs the ts table options: 64 KiB blocks in the main cache,
+// pinned index and filter blocks, and a Ribbon whole-key filter.
+func (o *dbOptions) tsTable(opts *grocksdb.Options) {
+	t := grocksdb.NewDefaultBlockBasedTableOptions()
+	t.SetBlockSize(64 << 10)
+	t.SetBlockCache(o.mainCache)
+	t.SetCacheIndexAndFilterBlocks(true)
+	t.SetPinL0FilterAndIndexBlocksInCache(true)
+	t.SetPinTopLevelIndexAndFilter(true)
+	t.SetFormatVersion(6)
+	t.SetOptimizeFiltersForMemory(true)
+	t.SetFilterPolicy(grocksdb.NewRibbonHybridFilterPolicy(10, 1))
+	t.SetWholeKeyFiltering(true)
+	opts.SetBlockBasedTableFactory(t)
+	o.bbto = append(o.bbto, t)
+}
+
+// rateLimiterMode maps Config.RateLimiterMode, defaults applied, to
+// RocksDB's mode.
+func rateLimiterMode(mode string) grocksdb.RateLimiterMode {
+	switch mode {
+	case rateLimiterWritesOnly:
+		return grocksdb.RateLimiterModeWritesOnly
+	case rateLimiterReadsOnly:
+		return grocksdb.RateLimiterModeReadsOnly
+	}
+	return grocksdb.RateLimiterModeAllIo
 }
 
 // colTable installs the columnar table options: 64 KiB blocks in the

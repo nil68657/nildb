@@ -1,0 +1,101 @@
+{
+  "about": "Design section 8.11: Options.DefaultLimit adds a LIMIT when the statement has none.",
+  "schema": "shop",
+  "defaultLimit": 50,
+  "cases": [
+    {
+      "sql": "SELECT name FROM customers",
+      "want": {
+        "kind": "find",
+        "ns": "shop.customers",
+        "filter": {},
+        "projection": {
+          "_id": 0,
+          "name": 1
+        },
+        "limit": 50,
+        "columns": [
+          "name"
+        ],
+        "fields": [
+          "name"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT name FROM customers LIMIT 3",
+      "want": {
+        "kind": "find",
+        "ns": "shop.customers",
+        "filter": {},
+        "projection": {
+          "_id": 0,
+          "name": 1
+        },
+        "limit": 3,
+        "columns": [
+          "name"
+        ],
+        "fields": [
+          "name"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT status, COUNT(*) FROM orders GROUP BY status",
+      "want": {
+        "kind": "aggregate",
+        "ns": "shop.orders",
+        "pipeline": [
+          {
+            "$group": {
+              "_id": {
+                "k1": {
+                  "$ifNull": [
+                    "$status",
+                    null
+                  ]
+                }
+              },
+              "_2": {
+                "$sum": 1
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": 0,
+              "_1": "$_id.k1",
+              "_2": 1
+            }
+          },
+          {
+            "$limit": 50
+          }
+        ],
+        "columns": [
+          "status",
+          "COUNT(*)"
+        ],
+        "fields": [
+          "_1",
+          "_2"
+        ]
+      }
+    },
+    {
+      "sql": "SELECT COUNT(*) FROM orders",
+      "want": {
+        "kind": "count",
+        "ns": "shop.orders",
+        "filter": {},
+        "columns": [
+          "COUNT(*)"
+        ],
+        "fields": [
+          "_1"
+        ]
+      }
+    }
+  ]
+}

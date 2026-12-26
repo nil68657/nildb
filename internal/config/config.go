@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unsafe"
@@ -70,12 +71,50 @@ type Config struct {
 	SetOpMaxMembers        int           // cap on in-memory set operations (runtime knob)
 	MultiQueueMax          int           // commands queued in one MULTI (runtime knob)
 
-	RocksStats          bool   // --rocks-stats: RocksDB statistics on
-	EnableDebugCommands bool   // NIL.DEBUG, including CLOCK-ADVANCE
-	ReadOnly            string // checkpoint directory opened read-only by --readonly; empty for normal mode
+	RocksStats          bool          // --rocks-stats: RocksDB statistics on
+	EnableDebugCommands bool          // NIL.DEBUG, including CLOCK-ADVANCE; Parse then installs an OffsetClock
+	ReadOnly            string        // checkpoint directory opened read-only by --readonly; empty for normal mode
+	ShutdownTimeout     time.Duration // longest shutdown before the server logs every goroutine, syncs the WAL and exits with status 2
+
+	// Write-path knobs (aliasing-and-timeseries.md section 9.5), all three
+	// RocksDB's. Mode and manual WAL flush default to the behaviour from
+	// before they existed. Auto-tune defaults to off since phase 2
+	// (ts-performance-phase2.md section 2.1): in the 2026-10-20 run the
+	// fixed rate took TS.MADD ingest from 615,048 to 747,698 samples/s and
+	// write stops from 15 to 0.
+	RateLimiterMode     string // RateLimiterAllIO, RateLimiterWritesOnly or RateLimiterReadsOnly
+	RateLimiterAutoTune bool   // let RocksDB tune the limiter between 1/20 of bg-io-mb-per-sec and all of it
+	ManualWALFlush      bool   // manual_wal_flush; a process crash can lose about 1 s of acknowledged writes
+
+	// Time-series knobs (section 9.5), all runtime.
+	TSScanIOLow           bool          // analytical ts reads at IO_LOW; body-decoding plans then use one worker
+	TSCacheMB             int           // entity cache and tails
+	TSSealInterval        time.Duration // sealer wake-up
+	TSSealGrace           time.Duration // data time past a window's end before it seals
+	TSSealIdle            time.Duration // wall time without writes after which a window seals
+	TSSealMemMB           int           // MiB of encoded parts one seal pass may hold for a window before it splits the window into entity ranges
+	TSAggWorkers          int           // slots of the store-wide block-executor worker pool
+	TSMRangeMaxConcurrent int           // TS.MRANGE slots
+	TSMRangeQueueWait     time.Duration // longest wait for a TS.MRANGE slot before running anyway
+	TSRetentionInterval   time.Duration // collection TTL job
+	TSSweepInterval       time.Duration // time-series sweeper round
+	TSDuplicatePolicy     string        // default DUPLICATE_POLICY of new TS.* keys: block, first, last, min, max or sum
+	TSRetentionPolicy     int64         // default RETENTION of new TS.* keys, ms; 0 keeps samples forever
+	TSChunkSizeBytes      int64         // default CHUNK_SIZE that TS.INFO reports
+	TSEncoding            string        // default ENCODING that TS.INFO reports: compressed or uncompressed
+	TSIgnoreMaxTimeDiff   int64         // default IGNORE max time difference, ms
+	TSIgnoreMaxValDiff    float64       // default IGNORE max value difference
 
 	Clock Clock
 }
+
+// Rate limiter modes for Config.RateLimiterMode, the names store.Config
+// takes.
+const (
+	RateLimiterAllIO      = "all-io"
+	RateLimiterWritesOnly = "writes-only"
+	RateLimiterReadsOnly  = "reads-only"
+)
 
 // Default returns the v1 defaults with the system clock.
 func Default() Config {
@@ -102,6 +141,23 @@ func Default() Config {
 		GeoQueryMaxCells:       16,
 		SetOpMaxMembers:        1_000_000,
 		MultiQueueMax:          100_000,
+		ShutdownTimeout:        30 * time.Second,
+		RateLimiterMode:        RateLimiterAllIO,
+		RateLimiterAutoTune:    false,
+		TSScanIOLow:            false,
+		TSCacheMB:              256,
+		TSSealInterval:         10 * time.Second,
+		TSSealGrace:            60 * time.Second,
+		TSSealIdle:             30 * time.Second,
+		TSSealMemMB:            512,
+		TSAggWorkers:           4,
+		TSMRangeMaxConcurrent:  4,
+		TSMRangeQueueWait:      time.Second,
+		TSRetentionInterval:    60 * time.Second,
+		TSSweepInterval:        10 * time.Minute,
+		TSDuplicatePolicy:      "block",
+		TSChunkSizeBytes:       4096,
+		TSEncoding:             "compressed",
 		Clock:                  SystemClock{},
 	}
 }
@@ -148,6 +204,24 @@ type Knobs struct {
 	GeoQueryMaxCells       int
 	SetOpMaxMembers        int
 	MultiQueueMax          int
+
+	TSScanIOLow           bool
+	TSCacheMB             int
+	TSSealInterval        time.Duration
+	TSSealGrace           time.Duration
+	TSSealIdle            time.Duration
+	TSSealMemMB           int
+	TSAggWorkers          int
+	TSMRangeMaxConcurrent int
+	TSMRangeQueueWait     time.Duration
+	TSRetentionInterval   time.Duration
+	TSSweepInterval       time.Duration
+	TSDuplicatePolicy     string
+	TSRetentionPolicy     int64
+	TSChunkSizeBytes      int64
+	TSEncoding            string
+	TSIgnoreMaxTimeDiff   int64
+	TSIgnoreMaxValDiff    float64
 }
 
 // Knobs returns the current runtime knobs. Each field is loaded
@@ -166,6 +240,24 @@ func (c *Config) Knobs() Knobs {
 		GeoQueryMaxCells:       loadInt(&c.GeoQueryMaxCells),
 		SetOpMaxMembers:        loadInt(&c.SetOpMaxMembers),
 		MultiQueueMax:          loadInt(&c.MultiQueueMax),
+
+		TSScanIOLow:           loadBool(&c.TSScanIOLow),
+		TSCacheMB:             loadInt(&c.TSCacheMB),
+		TSSealInterval:        loadDuration(&c.TSSealInterval),
+		TSSealGrace:           loadDuration(&c.TSSealGrace),
+		TSSealIdle:            loadDuration(&c.TSSealIdle),
+		TSSealMemMB:           loadInt(&c.TSSealMemMB),
+		TSAggWorkers:          loadInt(&c.TSAggWorkers),
+		TSMRangeMaxConcurrent: loadInt(&c.TSMRangeMaxConcurrent),
+		TSMRangeQueueWait:     loadDuration(&c.TSMRangeQueueWait),
+		TSRetentionInterval:   loadDuration(&c.TSRetentionInterval),
+		TSSweepInterval:       loadDuration(&c.TSSweepInterval),
+		TSDuplicatePolicy:     loadString(&c.TSDuplicatePolicy),
+		TSRetentionPolicy:     atomic.LoadInt64(&c.TSRetentionPolicy),
+		TSChunkSizeBytes:      atomic.LoadInt64(&c.TSChunkSizeBytes),
+		TSEncoding:            loadString(&c.TSEncoding),
+		TSIgnoreMaxTimeDiff:   atomic.LoadInt64(&c.TSIgnoreMaxTimeDiff),
+		TSIgnoreMaxValDiff:    loadFloat(&c.TSIgnoreMaxValDiff),
 	}
 }
 
@@ -188,6 +280,28 @@ func storeDuration(p *time.Duration, v time.Duration) {
 	atomic.StoreInt64((*int64)(p), int64(v))
 }
 
+// knobMu guards the fields no single atomic load reads: strings, bools and
+// floats. Set writes them under it; Knobs and Get read them under it.
+var knobMu sync.RWMutex
+
+func loadString(p *string) string {
+	knobMu.RLock()
+	defer knobMu.RUnlock()
+	return *p
+}
+
+func loadBool(p *bool) bool {
+	knobMu.RLock()
+	defer knobMu.RUnlock()
+	return *p
+}
+
+func loadFloat(p *float64) float64 {
+	knobMu.RLock()
+	defer knobMu.RUnlock()
+	return *p
+}
+
 // Validate checks every field and returns all problems joined, or nil.
 func (c *Config) Validate() error {
 	var errs []error
@@ -205,6 +319,14 @@ func (c *Config) Validate() error {
 	}
 	if c.LeaseMax < c.LeaseTTL {
 		bad("lease-max (%s) must not be shorter than lease-ttl (%s)", formatDuration(c.LeaseMax), formatDuration(c.LeaseTTL))
+	}
+	if c.ManualWALFlush {
+		if c.Fsync == FsyncAlways {
+			bad("manual-wal-flush: needs fsync everysec or no; with fsync always every commit syncs the WAL")
+		}
+		if c.Engine != EngineRocksDB {
+			bad("manual-wal-flush: RocksDB's manual_wal_flush; engine %s has none", c.Engine)
+		}
 	}
 	if c.Clock == nil {
 		bad("clock: must not be nil")

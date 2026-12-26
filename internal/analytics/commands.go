@@ -175,7 +175,11 @@ type session struct {
 
 // begin admits an analytical command: it takes a semaphore slot, then the
 // lease o.at names or a fresh one of nildb.lease-ttl, and builds the
-// Analytic query options with a byte bucket of its own.
+// Analytic query options with a byte bucket of its own. Their Now is the
+// lease's creation time, so $$NOW, the TTL clamp of a time-series
+// collection and the liveness of TS.* keys all read as of the lease
+// (design 5.10): a read AT an older lease hides only what had expired
+// when that lease was taken.
 func (a *Analytics) begin(c *command.Ctx, name string, o opts) (*session, resp.Reply) {
 	k := a.cfg.Knobs()
 	release, err := a.acquire(k)
@@ -206,6 +210,7 @@ func (a *Analytics) begin(c *command.Ctx, name string, o opts) (*session, resp.R
 	s.opts = query.Options{
 		Mode:        query.Analytic,
 		Reader:      a.st.At(s.lease),
+		Now:         s.lease.Created,
 		MaxMem:      maxMem,
 		MaxRows:     k.AnalyticsMaxRows,
 		Timeout:     o.timeout,

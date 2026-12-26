@@ -435,7 +435,9 @@ func TestAggregateGroup(t *testing.T) {
 	if res[0] != int64(0) || res[1] != "t.agg" || !slices.Equal(docs, want) {
 		t.Fatalf("aggregate = %v", res)
 	}
-	msg := doErr(t, c, "DOC.AGGREGATE", "t.agg", `[{"$group": {"_id": "$_id", "all": {"$push": "$$ROOT"}}}]`, "MAXMEM", "2000")
+	// Grouped by _id the rowscan would stream one group at a time; v is
+	// unique too and keeps the 30 groups in the hash $group.
+	msg := doErr(t, c, "DOC.AGGREGATE", "t.agg", `[{"$group": {"_id": "$v", "all": {"$push": "$$ROOT"}}}]`, "MAXMEM", "2000")
 	if msg != "ERR $group exceeded memory limit of 2000 bytes (allowDiskUse is not supported)" {
 		t.Fatalf("MAXMEM: %q", msg)
 	}

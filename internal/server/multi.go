@@ -71,9 +71,13 @@ func (s *Server) cmdExec(ctx *command.Ctx, _ [][]byte) resp.Reply {
 //  3. a watched key touched since WATCH aborts with a null array;
 //  4. so does a watched key that was live at WATCH time and is now missing
 //     or logically expired;
-//  5. run the queue against one BeginIndexed transaction, per-command
-//     errors becoming array elements;
-//  6. commit once, touch the written keys, unlock, unwatch.
+//  5. run the queue against one BeginIndexed transaction and one
+//     TxnState, per-command errors becoming array elements;
+//  6. commit once, run the TxnState's after-commit hooks, touch the
+//     written keys, unlock, unwatch.
+//
+// A queue-time error, a dirty watch, a handler panic and a commit error
+// all leave the hooks unrun.
 func (s *Server) exec(c *conn) resp.Reply {
 	if !c.inMulti {
 		return resp.ErrExecNoMulti
@@ -118,6 +122,7 @@ func (s *Server) exec(c *conn) resp.Reply {
 	}
 
 	txn := s.st.BeginIndexed()
+	state := command.NewTxnState()
 	replies := make([]resp.Reply, len(preps))
 	var touches []command.TouchKey
 	for i := range preps {
@@ -131,6 +136,7 @@ func (s *Server) exec(c *conn) resp.Reply {
 		cctx := s.newCtx(c, p.spec, c.DB(), p.parsed)
 		cctx.Txn = txn
 		cctx.InExec = true
+		cctx.State = state
 		before := txn.Len()
 		rep, ok := s.runQueued(cctx, p.spec, p.args)
 		if !ok {
@@ -148,9 +154,14 @@ func (s *Server) exec(c *conn) resp.Reply {
 	} else {
 		txn.Discard()
 	}
-	for _, t := range touches {
-		s.watch.Touch(t.DB, t.Key)
-	}
+	// Deferred for the same reason as in run: a panicking hook must not
+	// leave the watchers of a committed write untouched.
+	defer func() {
+		for _, t := range touches {
+			s.watch.Touch(t.DB, t.Key)
+		}
+	}()
+	state.RunAfterCommit()
 	return resp.Array(replies...)
 }
 

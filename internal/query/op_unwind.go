@@ -16,7 +16,7 @@ type unwindSpec struct {
 	preserve bool
 }
 
-func parseUnwindStage(arg bson.RawValue) (*stage, error) {
+func parseUnwindStage(arg bson.RawValue, _ *compileCtx) (*stage, error) {
 	u := &unwindSpec{}
 	var path string
 	switch arg.Type {

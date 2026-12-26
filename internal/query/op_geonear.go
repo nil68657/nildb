@@ -22,7 +22,7 @@ type geoNearSpec struct {
 	key       string
 }
 
-func parseGeoNearStage(arg bson.RawValue) (*stage, error) {
+func parseGeoNearStage(arg bson.RawValue, _ *compileCtx) (*stage, error) {
 	if arg.Type != bson.TypeEmbeddedDocument {
 		return nil, exprErr(10065, "$geoNear must take an object, got %s", typeName(arg.Type))
 	}

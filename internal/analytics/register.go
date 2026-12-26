@@ -13,6 +13,10 @@
 // nildb.analytics-max-rows and an optional TIMEOUT. It holds no lock while
 // it iterates. A result larger than one batch becomes a cursor that keeps
 // the lease and takes a semaphore slot for every DOC.CURSOR READ.
+//
+// With WithTimeSeries, NIL.SNAPSHOT LIST also reports, per lease, the
+// bytes written to the ts column family since the lease was taken, which
+// a held lease pins (design 4.8).
 package analytics
 
 import (
@@ -23,6 +27,7 @@ import (
 	"github.com/nil68657/nildb/internal/config"
 	"github.com/nil68657/nildb/internal/query"
 	"github.com/nil68657/nildb/internal/store"
+	"github.com/nil68657/nildb/internal/tsstore"
 )
 
 // Analytics is the state the NIL.* commands share.
@@ -31,6 +36,7 @@ type Analytics struct {
 	st  *store.Store
 	cat *catalog.Catalog
 	q   *query.Engine
+	ts  *tsstore.Store // nil: no ts_bytes_since_created in NIL.SNAPSHOT LIST
 	sem semaphore
 
 	stats      query.Stats
@@ -40,13 +46,25 @@ type Analytics struct {
 	throttleNS atomic.Int64
 }
 
+// Option configures one Register call.
+type Option func(*Analytics)
+
+// WithTimeSeries adds ts_bytes_since_created, from ts.BytesWrittenSince,
+// to every lease NIL.SNAPSHOT LIST reports.
+func WithTimeSeries(ts *tsstore.Store) Option {
+	return func(a *Analytics) { a.ts = ts }
+}
+
 // Register adds the NIL.* commands to r and the "analytics" section to
 // info (the server, or r itself). cfg supplies the runtime knobs; cat is
 // the catalog and q the query engine that internal/cmddoc was registered
 // with, so NIL.AGGREGATE cursors are read with DOC.CURSOR READ. It returns
 // the shared state, whose counters INFO analytics prints.
-func Register(r *command.Registry, info command.InfoRegistrar, cfg *config.Config, cat *catalog.Catalog, q *query.Engine) *Analytics {
+func Register(r *command.Registry, info command.InfoRegistrar, cfg *config.Config, cat *catalog.Catalog, q *query.Engine, opts ...Option) *Analytics {
 	a := &Analytics{cfg: cfg, st: q.Store(), cat: cat, q: q}
+	for _, o := range opts {
+		o(a)
+	}
 	r.Register(a.specs()...)
 	info.RegisterInfoSection("analytics", a.info)
 	return a
